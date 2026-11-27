@@ -15,7 +15,7 @@ use std::path::PathBuf;
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::Arc;
 
-use api::{format_duration, Album, Artist, Client, Playlist, SearchHit, Settings, Song};
+use api::{format_duration, Album, Artist, Client, Header, Playlist, SearchHit, Settings, Song};
 use player::Player;
 
 // ---------------------------------------------------------------------------
@@ -80,6 +80,8 @@ const RADIUS_S: egui::CornerRadius = egui::CornerRadius::same(6);
 const RADIUS_M: egui::CornerRadius = egui::CornerRadius::same(8);
 const RADIUS_XL: egui::CornerRadius = egui::CornerRadius::same(16);
 const PILL: egui::CornerRadius = egui::CornerRadius::same(20);
+/// Buttons and the search field share the inputs' family of radii.
+const BUTTON_RADIUS: egui::CornerRadius = egui::CornerRadius::same(10);
 
 /// Hairlines between panels and under column headers.
 fn border() -> egui::Color32 {
@@ -230,6 +232,10 @@ enum Icon {
     Pause,
     Previous,
     Next,
+    Close,
+    Back,
+    Forward,
+    Volume,
     Reload,
     Search,
     Albums,
@@ -269,6 +275,29 @@ fn paint_icon(p: &egui::Painter, icon: Icon, center: egui::Pos2, size: f32, colo
         Icon::Pause => {
             for dx in [-0.17, 0.17] {
                 bar(at(dx, 0.0), 0.24, 0.7, 0.07);
+            }
+        }
+        Icon::Close => {
+            line(at(-0.25, -0.25), at(0.25, 0.25), stroke);
+            line(at(-0.25, 0.25), at(0.25, -0.25), stroke);
+        }
+        Icon::Back | Icon::Forward => {
+            let dir = if icon == Icon::Back { 1.0 } else { -1.0 };
+            p.add(egui::Shape::line(
+                vec![at(0.12 * dir, -0.3), at(-0.18 * dir, 0.0), at(0.12 * dir, 0.3)],
+                stroke,
+            ));
+        }
+        Icon::Volume => {
+            solid(vec![at(-0.42, -0.14), at(-0.24, -0.14), at(-0.02, -0.36), at(-0.02, 0.36), at(-0.24, 0.14), at(-0.42, 0.14)]);
+            for radius in [0.2, 0.36] {
+                let points = (0..=12)
+                    .map(|step| {
+                        let angle = egui::lerp(-0.8..=0.8, step as f32 / 12.0);
+                        at(0.02 + radius * angle.cos(), radius * angle.sin())
+                    })
+                    .collect();
+                p.add(egui::Shape::line(points, egui::Stroke::new(0.08 * size, color)));
             }
         }
         Icon::Previous => {
@@ -431,12 +460,13 @@ fn zone(ui: &mut egui::Ui, size: egui::Vec2, layout: egui::Layout) -> egui::Ui {
     ui.new_child(egui::UiBuilder::new().max_rect(rect).layout(layout))
 }
 
-/// A toolbar split into a left zone and a middle zone `center` points wide;
-/// the space right of the middle is as wide as the left zone, so the middle
-/// sits in the center whatever the left holds.
+/// A toolbar split into a left zone, a middle zone `center` points wide and a
+/// right zone as wide as the left one, so the middle sits in the center
+/// whatever the sides hold.
 struct Bar {
     left: egui::Ui,
     middle: egui::Ui,
+    right: egui::Ui,
 }
 
 impl Bar {
@@ -448,10 +478,13 @@ impl Bar {
             egui::vec2(width, height),
             egui::Layout::left_to_right(egui::Align::Center),
         );
+        // The zones touch; any gap between them would push the right one out.
+        row.spacing_mut().item_spacing.x = 0.0;
         let mut split = |width, layout| zone(&mut row, egui::vec2(width, height), layout);
         Self {
             left: split(side, egui::Layout::left_to_right(egui::Align::Center)),
             middle: split(width - 2.0 * side, egui::Layout::left_to_right(egui::Align::Center)),
+            right: split(side, egui::Layout::right_to_left(egui::Align::Center)),
         }
     }
 }
@@ -558,28 +591,43 @@ fn focus_ring(ui: &egui::Ui, rect: egui::Rect, radius: egui::CornerRadius, respo
 
 /// A square icon button that lights up under the pointer, e.g. reload.
 fn icon_button(ui: &mut egui::Ui, icon: Icon, tooltip: &str) -> egui::Response {
-    let (rect, response) =
-        ui.allocate_exact_size(egui::vec2(CONTROL, CONTROL), egui::Sense::click());
-    let hovered = response.hovered();
+    icon_button_if(ui, icon, tooltip, true)
+}
+
+/// `icon_button` that is greyed out and ignores clicks unless `enabled`.
+fn icon_button_if(ui: &mut egui::Ui, icon: Icon, tooltip: &str, enabled: bool) -> egui::Response {
+    let sense = if enabled { egui::Sense::click() } else { egui::Sense::hover() };
+    let (rect, response) = ui.allocate_exact_size(egui::vec2(CONTROL, CONTROL), sense);
+    let hovered = enabled && response.hovered();
     if hovered {
         ui.painter().rect_filled(rect, RADIUS_M, hover_fill());
     }
-    paint_icon(
-        ui.painter(),
-        icon,
-        rect.center(),
-        ICON,
-        if hovered { TEXT } else { TEXT_WEAK },
-    );
+    let color = match (enabled, hovered) {
+        (false, _) => SURFACE,
+        (_, true) => TEXT,
+        _ => TEXT_WEAK,
+    };
+    paint_icon(ui.painter(), icon, rect.center(), ICON, color);
     focus_ring(ui, rect, RADIUS_M, &response);
     response.on_hover_text(tooltip)
+}
+
+/// A small text action, e.g. "+ Header hinzufügen".
+fn quiet_link(ui: &mut egui::Ui, label: &str) -> egui::Response {
+    let response = ui.add(
+        egui::Label::new(egui::RichText::new(label).size(TEXT_SMALL).color(ACCENT)).sense(egui::Sense::click()),
+    );
+    if response.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    response
 }
 
 /// The one filled button of the app: the accent, `width` points wide.
 fn accent_button(ui: &mut egui::Ui, icon: Option<Icon>, label: &str, width: f32) -> egui::Response {
     let text = ui
         .painter()
-        .layout_no_wrap(label.to_owned(), font(TEXT_BODY), ON_ACCENT);
+        .layout_no_wrap(label.to_owned(), strong(TEXT_BODY), ON_ACCENT);
     let icon_width = if icon.is_some() { ICON + SPACE_S } else { 0.0 };
     let (rect, response) =
         ui.allocate_exact_size(egui::vec2(width, CONTROL), egui::Sense::click());
@@ -591,14 +639,14 @@ fn accent_button(ui: &mut egui::Ui, icon: Option<Icon>, label: &str, width: f32)
         ACCENT
     };
     let p = ui.painter();
-    p.rect_filled(rect, PILL, fill);
+    p.rect_filled(rect, BUTTON_RADIUS, fill);
     let left = rect.center().x - (icon_width + text.size().x) / 2.0;
     if let Some(icon) = icon {
         paint_icon(p, icon, egui::pos2(left + ICON / 2.0, rect.center().y), ICON, ON_ACCENT);
     }
     let text_rect = egui::Rect::from_min_size(egui::pos2(left + icon_width, rect.top()), rect.size());
     galley_in(p, text_rect, text, ON_ACCENT);
-    focus_ring(ui, rect, PILL, &response);
+    focus_ring(ui, rect, BUTTON_RADIUS, &response);
     response
 }
 
@@ -758,6 +806,8 @@ enum Msg {
     Version(String),
     Artists(Vec<Artist>),
     Albums(Vec<Album>),
+    /// The albums of the artist page, kept apart from the library grid.
+    ArtistAlbums(Vec<Album>),
     AlbumTracks(Box<Album>, Vec<Song>),
     Playlists(Vec<Playlist>),
     PlaylistTracks(Vec<Song>),
@@ -798,6 +848,7 @@ impl Playback {
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 struct Ready {
     albums: bool,
+    artist_albums: bool,
     artists: bool,
     playlists: bool,
     songs: bool,
@@ -808,6 +859,7 @@ impl Ready {
     /// A request failed: stop the spinners, the error is on screen instead.
     const SETTLED: Self = Self {
         albums: true,
+        artist_albums: true,
         artists: true,
         playlists: true,
         songs: true,
@@ -831,10 +883,6 @@ struct Columns {
 }
 
 impl Columns {
-    const NONE: Self = Self {
-        artist: false,
-        album: false,
-    };
     const BOTH: Self = Self {
         artist: true,
         album: true,
@@ -901,7 +949,7 @@ fn song_header(ui: &mut egui::Ui, cells: &Cells) {
     paint_icon(
         p,
         Icon::Clock,
-        cell(cells.duration).right_center() - egui::vec2(8.0, 0.0),
+        cell(cells.duration).right_center() - egui::vec2(7.0, 0.0),
         16.0,
         TEXT_WEAK,
     );
@@ -910,6 +958,30 @@ fn song_header(ui: &mut egui::Ui, cells: &Cells) {
         rect.bottom() - 0.5,
         stroke(1.0, border()),
     );
+}
+
+/// The cover's colour washing down from the top of a detail view, over
+/// `height` points of header, fading out below it.
+fn header_glow(ui: &egui::Ui, tint: egui::Color32, height: f32) {
+    let clip = ui.clip_rect();
+    let top = ui.cursor().top() - SPACE_XL;
+    let glow = egui::Rect::from_min_max(
+        egui::pos2(clip.left(), top),
+        egui::pos2(clip.right(), top + height + SPACE_XL * 3.0),
+    );
+    let strong_tint = tint.gamma_multiply(0.45);
+    let mut mesh = egui::Mesh::default();
+    for (corner, color) in [
+        (glow.left_top(), strong_tint),
+        (glow.right_top(), strong_tint),
+        (glow.right_bottom(), egui::Color32::TRANSPARENT),
+        (glow.left_bottom(), egui::Color32::TRANSPARENT),
+    ] {
+        mesh.colored_vertex(corner, color);
+    }
+    mesh.add_triangle(0, 1, 2);
+    mesh.add_triangle(0, 2, 3);
+    ui.painter().add(egui::Shape::mesh(mesh));
 }
 
 /// One artist: avatar, name and album count; returns `true` when clicked.
@@ -923,52 +995,17 @@ fn artist_row(ui: &mut egui::Ui, artist: &Artist, width: f32) -> bool {
     if hovered {
         p.rect_filled(rect, RADIUS_M, hover_fill());
     }
-    paint_avatar(p, rect.left_center() + egui::vec2(SPACE_XS + 20.0, 0.0), 20.0, &artist.name);
-    let count = album_count(artist.album_count);
-    let count_width = p
-        .layout_no_wrap(count.clone(), font(TEXT_SMALL), TEXT_WEAK)
-        .size()
-        .x;
-    let name = egui::Rect::from_min_max(
-        rect.min + egui::vec2(SPACE_XL * 2.0, 0.0),
-        egui::pos2(rect.right() - SPACE_L - count_width, rect.bottom()),
-    );
-    let galley = text_line(ui, &artist.name, name.width(), font(TEXT_BODY), TEXT, egui::Align::Min);
-    galley_in(p, name, galley, TEXT);
-    p.text(
-        rect.right_center() - egui::vec2(SPACE_L, 0.0),
-        egui::Align2::RIGHT_CENTER,
-        count,
-        font(TEXT_SMALL),
-        TEXT_WEAK,
-    );
+    paint_avatar(p, rect.left_center() + egui::vec2(SPACE_S + 20.0, 0.0), 20.0, &artist.name);
+    // Name over album count, beside the avatar.
+    let left = rect.left() + SPACE_S + 40.0 + SPACE_M;
+    let width = rect.right() - SPACE_M - left;
+    let name = text_line(ui, &artist.name, width, strong(TEXT_BODY - 0.5), TEXT, egui::Align::Min);
+    let count = text_line(ui, &album_count(artist.album_count), width, font(TEXT_SMALL), TEXT_WEAK, egui::Align::Min);
+    let top = rect.center().y - (name.size().y + 2.0 + count.size().y) / 2.0;
+    let name_height = name.size().y;
+    p.galley(egui::pos2(left, top), name, TEXT);
+    p.galley(egui::pos2(left, top + name_height + 2.0), count, TEXT_WEAK);
     response.clicked()
-}
-
-/// Big avatar, artist name and album count above the artist's albums.
-fn artist_header(ui: &mut egui::Ui, name: &str, count: Option<usize>) {
-    let (_, rect) = ui.allocate_space(egui::vec2(ui.available_width(), HEADER_AVATAR));
-    let p = ui.painter();
-    let avatar = rect.left_center() + egui::vec2(HEADER_AVATAR / 2.0, 0.0);
-    paint_avatar(p, avatar, HEADER_AVATAR / 2.0, name);
-    let title = p.layout_no_wrap(name.to_owned(), strong(TEXT_DISPLAY), TEXT);
-    let eyebrow = p.layout_no_wrap("KÜNSTLER".to_owned(), strong(TEXT_CAPTION), ACCENT);
-    let count = count.map(|count| {
-        let count = p.layout_no_wrap(album_count(count), font(TEXT_BODY), TEXT_WEAK);
-        (count.size().y, count)
-    });
-    let left = rect.left() + HEADER_AVATAR + SPACE_XL;
-    let above = count.as_ref().map_or(0.0, |(height, _)| height + SPACE_XS);
-    let title_top = rect.bottom() - above - title.size().y;
-    p.galley(
-        egui::pos2(left, title_top - SPACE_XS - eyebrow.size().y),
-        eyebrow,
-        ACCENT,
-    );
-    p.galley(egui::pos2(left, title_top), title, TEXT);
-    if let Some((_, count)) = count {
-        p.galley(egui::pos2(left, rect.bottom() - count.size().y), count, TEXT_WEAK);
-    }
 }
 
 /// Text input of the login form; returns `true` when Enter was pressed in it.
@@ -1002,12 +1039,20 @@ struct App {
     view: View,
     artists: Vec<Artist>,
     albums: Vec<Album>,
+    artist_albums: Vec<Album>,
     album: Option<Album>,
     songs: Vec<Song>,
     playlists: Vec<Playlist>,
     search: String,
     search_hit: SearchHit,
     now_playing: Option<Song>,
+    /// Loudness 0..1, and whether it is muted.
+    volume: f32,
+    muted: bool,
+    /// Views to go back to, the latest last.
+    back: Vec<View>,
+    /// Views left by going back, for going forward again.
+    forward: Vec<View>,
     /// The list the current track was started from; next and previous walk it.
     queue: Vec<Song>,
     textures: HashMap<String, egui::TextureHandle>,
@@ -1045,8 +1090,10 @@ impl App {
             .ok()
             .and_then(|raw| serde_json::from_str(&raw).ok())
             .unwrap_or_default();
+        let mut settings = settings;
+        settings.migrate();
         let (tx, rx) = channel();
-        let gateway = !settings.api_key.is_empty() || !settings.basic_user.is_empty();
+        let gateway = settings.has_gate();
         let mut app = Self {
             logged_in: !settings.base.is_empty(),
             settings,
@@ -1054,6 +1101,7 @@ impl App {
             view: View::Albums,
             artists: Vec::new(),
             albums: Vec::new(),
+            artist_albums: Vec::new(),
             album: None,
             songs: Vec::new(),
             playlists: Vec::new(),
@@ -1061,6 +1109,10 @@ impl App {
             search_hit: SearchHit::default(),
             now_playing: None,
             queue: Vec::new(),
+            volume: 1.0,
+            muted: false,
+            back: Vec::new(),
+            forward: Vec::new(),
             textures: HashMap::new(),
             tints: HashMap::new(),
             pending_covers: HashSet::new(),
@@ -1152,14 +1204,62 @@ impl App {
         });
     }
 
+    /// Go to `view`, remembering where we came from.
+    fn navigate(&mut self, ctx: &egui::Context, view: View) {
+        if self.view_key_of(&view) == self.view_key() {
+            return;
+        }
+        let from = std::mem::replace(&mut self.view, View::Albums);
+        self.back.push(from);
+        self.forward.clear();
+        self.enter(ctx, view);
+    }
+
+    /// One step back (`step` < 0) or forward through the views visited.
+    fn travel(&mut self, ctx: &egui::Context, step: isize) {
+        let (from, to) = if step < 0 {
+            (&mut self.back, &mut self.forward)
+        } else {
+            (&mut self.forward, &mut self.back)
+        };
+        if let Some(view) = from.pop() {
+            to.push(self.view.clone());
+            self.enter(ctx, view);
+        }
+    }
+
+    /// Show `view` and load what it needs.
+    fn enter(&mut self, ctx: &egui::Context, view: View) {
+        self.autoplay = None;
+        match &view {
+            View::Album { id } => {
+                let known = self.album.clone().filter(|album| album.id == *id);
+                self.load_album(ctx, id, known);
+            }
+            View::Playlist { id, .. } => self.load_playlist(ctx, id),
+            View::ArtistAlbums { id, .. } => self.load_artist(ctx, id),
+            _ => {}
+        }
+        self.view = view;
+    }
+
     fn open_album(&mut self, ctx: &egui::Context, album: &Album, autoplay: bool) {
-        let id = album.id.clone();
-        let known = album.clone();
-        self.view = View::Album { id: id.clone() };
-        self.album = Some(known);
+        self.album = Some(album.clone());
+        self.navigate(ctx, View::Album { id: album.id.clone() });
+        self.autoplay = autoplay.then(|| album.id.clone());
+        if autoplay && self.ready.songs && self.album.as_ref().is_some_and(|known| known.id == album.id) && !self.songs.is_empty() {
+            // Same album already open: start right away.
+            let songs = self.songs.clone();
+            self.autoplay = None;
+            self.play_from(ctx, &songs, 0);
+        }
+    }
+
+    fn load_album(&mut self, ctx: &egui::Context, id: &str, known: Option<Album>) {
+        self.album = known;
         self.songs.clear();
         self.ready.songs = false;
-        self.autoplay = autoplay.then_some(id.clone());
+        let id = id.to_owned();
         self.spawn(ctx, move |client| match client.album(&id) {
             Ok((album, songs)) => Msg::AlbumTracks(Box::new(album), songs),
             Err(error) => Msg::Error(error),
@@ -1167,14 +1267,19 @@ impl App {
     }
 
     fn open_playlist(&mut self, ctx: &egui::Context, playlist: &Playlist) {
-        let id = playlist.id.clone();
-        self.view = View::Playlist {
-            id: id.clone(),
-            name: playlist.name.clone(),
-        };
+        self.navigate(
+            ctx,
+            View::Playlist {
+                id: playlist.id.clone(),
+                name: playlist.name.clone(),
+            },
+        );
+    }
+
+    fn load_playlist(&mut self, ctx: &egui::Context, id: &str) {
         self.songs.clear();
         self.ready.songs = false;
-        self.autoplay = None;
+        let id = id.to_owned();
         self.spawn(ctx, move |client| match client.playlist_songs(&id) {
             Ok(songs) => Msg::PlaylistTracks(songs),
             Err(error) => Msg::Error(error),
@@ -1182,16 +1287,21 @@ impl App {
     }
 
     fn open_artist(&mut self, ctx: &egui::Context, artist: &Artist) {
-        let id = artist.id.clone();
-        let name = artist.name.clone();
-        self.view = View::ArtistAlbums {
-            id: id.clone(),
-            name: name.clone(),
-        };
-        self.albums.clear();
-        self.ready.albums = false;
+        self.navigate(
+            ctx,
+            View::ArtistAlbums {
+                id: artist.id.clone(),
+                name: artist.name.clone(),
+            },
+        );
+    }
+
+    fn load_artist(&mut self, ctx: &egui::Context, id: &str) {
+        self.artist_albums.clear();
+        self.ready.artist_albums = false;
+        let id = id.to_owned();
         self.spawn(ctx, move |client| match client.artist_albums(&id) {
-            Ok(albums) => Msg::Albums(albums),
+            Ok(albums) => Msg::ArtistAlbums(albums),
             Err(error) => Msg::Error(error),
         });
     }
@@ -1201,7 +1311,7 @@ impl App {
         if query.is_empty() {
             return;
         }
-        self.view = View::Search;
+        self.navigate(ctx, View::Search);
         self.search_hit = SearchHit::default();
         self.ready.search = false;
         self.spawn(ctx, move |client| match client.search(&query) {
@@ -1263,7 +1373,11 @@ impl App {
 
     /// Stable identity of the current view, so each one keeps its own scroll position.
     fn view_key(&self) -> String {
-        match &self.view {
+        self.view_key_of(&self.view)
+    }
+
+    fn view_key_of(&self, view: &View) -> String {
+        match view {
             View::Albums => "albums".to_owned(),
             View::Artists => "artists".to_owned(),
             View::Playlists => "playlists".to_owned(),
@@ -1286,6 +1400,10 @@ impl App {
                 Msg::Albums(albums) => {
                     self.albums = albums;
                     self.ready.albums = true;
+                }
+                Msg::ArtistAlbums(albums) => {
+                    self.artist_albums = albums;
+                    self.ready.artist_albums = true;
                 }
                 Msg::AlbumTracks(album, songs) => {
                     self.album = Some(*album);
@@ -1400,7 +1518,14 @@ impl App {
         egui::Area::new(egui::Id::new("login"))
             .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
             .show(ctx, |ui| {
-                card.show(ui, |ui| self.login_form(ui, ctx));
+                // A short window scrolls the card rather than cutting it off.
+                let room = ctx.screen_rect().height() - 2.0 * SPACE_XL - 64.0;
+                card.show(ui, |ui| {
+                    egui::ScrollArea::vertical()
+                        .max_height(room)
+                        .min_scrolled_height(room)
+                        .show(ui, |ui| self.login_form(ui, ctx));
+                });
             });
     }
 
@@ -1409,9 +1534,10 @@ impl App {
             base,
             user,
             password,
-            api_key,
+            headers,
             basic_user,
             basic_password,
+            ..
         } = &mut self.settings;
         ui.set_width(LOGIN_WIDTH);
         ui.spacing_mut().item_spacing = egui::vec2(SPACE_M, 6.0);
@@ -1432,8 +1558,8 @@ impl App {
         ui.add_space(SPACE_XL);
         submit |= login_field(ui, "Server", base, false, "https://music.example.org");
         ui.columns(2, |halves| {
-            submit |= login_field(&mut halves[0], "Benutzer", user, false, "");
-            submit |= login_field(&mut halves[1], "Passwort", password, true, "");
+            submit |= login_field(&mut halves[0], "Benutzer", user, false, "Navidrome-Benutzer");
+            submit |= login_field(&mut halves[1], "Passwort", password, true, "••••••••");
         });
 
         // The gateway is rarely needed, so it stays folded until asked for.
@@ -1464,16 +1590,47 @@ impl App {
         }
         if open {
             ui.add_space(SPACE_XS);
-            submit |= login_field(ui, "API-Key", api_key, false, "X-Api-Key des Gateways");
+            // Any number of headers; an empty form offers one, named like the usual key.
+            if headers.is_empty() {
+                headers.push(Header::default());
+            }
+            ui.add(egui::Label::new(
+                egui::RichText::new("Header").size(TEXT_SMALL).color(TEXT_WEAK),
+            ));
+            let mut remove = None;
+            let rows = headers.len();
+            for (index, header) in headers.iter_mut().enumerate() {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = SPACE_S;
+                    let full = ui.available_width() - CONTROL - SPACE_S * 2.0;
+                    let name_width = (full * 0.4).floor();
+                    ui.allocate_ui(egui::vec2(name_width, CONTROL), |ui| {
+                        submit |= login_input(ui, &mut header.name, false, "X-Api-Key");
+                    });
+                    ui.allocate_ui(egui::vec2(full - name_width, CONTROL), |ui| {
+                        submit |= login_input(ui, &mut header.value, true, "Wert");
+                    });
+                    // The last empty row has nothing to remove.
+                    let removable = rows > 1 || !header.name.is_empty() || !header.value.is_empty();
+                    if removable && icon_button(ui, Icon::Close, "Header entfernen").clicked() {
+                        remove = Some(index);
+                    }
+                });
+            }
+            if let Some(index) = remove {
+                headers.remove(index);
+            }
+            if quiet_link(ui, "+ Header hinzufügen").clicked() {
+                headers.push(Header::default());
+            }
+            ui.add_space(SPACE_S);
             ui.columns(2, |halves| {
                 submit |= login_field(&mut halves[0], "Basic-Auth-Benutzer", basic_user, false, "");
                 submit |= login_field(&mut halves[1], "Basic-Auth-Passwort", basic_password, true, "");
             });
         }
-        ui.add_space(SPACE_XL);
-        submit |= accent_button(ui, None, "Verbinden", ui.available_width()).clicked();
         if let Some(error) = &self.login_error {
-            ui.add_space(SPACE_M);
+            ui.add_space(SPACE_L);
             egui::Frame {
                 fill: DANGER.gamma_multiply(0.14),
                 stroke: stroke(1.0, DANGER.gamma_multiply(0.35)),
@@ -1493,6 +1650,8 @@ impl App {
                 );
             });
         }
+        ui.add_space(SPACE_XL);
+        submit |= accent_button(ui, None, "Verbinden", ui.available_width()).clicked();
         if submit {
             self.logged_in = true;
             self.connect(ctx);
@@ -1525,7 +1684,7 @@ impl App {
                     let selected =
                         std::mem::discriminant(&self.view) == std::mem::discriminant(&target);
                     if nav_entry(ui, Some(icon), None, label, selected) {
-                        self.view = target;
+                        self.navigate(ctx, target);
                     }
                 }
 
@@ -1561,10 +1720,18 @@ impl App {
     fn top_bar(&mut self, ctx: &egui::Context) {
         egui::TopBottomPanel::top("top")
             .exact_height(TOP_BAR_HEIGHT)
-            .frame(surface(BG, egui::Margin { left: 24, right: 16, top: 0, bottom: 0 }))
+            .frame(surface(BG, egui::Margin { left: 16, right: 16, top: 0, bottom: 0 }))
             .show(ctx, |ui| {
-                // Search on the content's left edge; status and reload on the right.
+                // History and search on the left; server, status and reload on the right.
                 ui.horizontal_centered(|ui| {
+                    ui.spacing_mut().item_spacing.x = SPACE_XS;
+                    if icon_button_if(ui, Icon::Back, "Zurück", !self.back.is_empty()).clicked() {
+                        self.travel(ctx, -1);
+                    }
+                    if icon_button_if(ui, Icon::Forward, "Vor", !self.forward.is_empty()).clicked() {
+                        self.travel(ctx, 1);
+                    }
+                    ui.add_space(SPACE_S);
                     self.search_field(ctx, ui);
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if icon_button(ui, Icon::Reload, "Neu laden").clicked() {
@@ -1581,7 +1748,7 @@ impl App {
         ui.visuals_mut().text_edit_bg_color = Some(ELEVATED);
         let widgets = &mut ui.visuals_mut().widgets;
         for state in [&mut widgets.inactive, &mut widgets.hovered, &mut widgets.active] {
-            state.corner_radius = PILL;
+            state.corner_radius = BUTTON_RADIUS;
         }
 
         let width = SEARCH_WIDTH.min(ui.available_width() - CONTROL * 2.0);
@@ -1618,10 +1785,9 @@ impl App {
         if let Some(status) = &self.status {
             // "Server <version>" is good news; everything else is a failed request,
             // shown in plain words with the raw message on hover.
-            if status.starts_with("Server ") {
-                ui.add(egui::Label::new(
-                    egui::RichText::new(status.clone()).size(TEXT_SMALL).color(text_faint()),
-                ));
+            if let Some(version) = status.strip_prefix("Server ") {
+                self.server_badge(ui, true)
+                    .on_hover_text(format!("Verbunden · Navidrome {version}"));
             } else {
                 egui::Frame {
                     fill: DANGER.gamma_multiply(0.12),
@@ -1637,7 +1803,37 @@ impl App {
                 .response
                 .on_hover_text(status.clone());
             }
+        } else {
+            self.server_badge(ui, false).on_hover_text("Verbinde…");
         }
+    }
+
+    /// The server's host name with a dot: green once it answered.
+    fn server_badge(&self, ui: &mut egui::Ui, online: bool) -> egui::Response {
+        let host = self
+            .settings
+            .base
+            .split("://")
+            .last()
+            .unwrap_or_default()
+            .split('/')
+            .next()
+            .unwrap_or_default()
+            .to_owned();
+        let text = ui.painter().layout_no_wrap(host, font(TEXT_SMALL), TEXT_WEAK);
+        let (rect, response) = ui.allocate_exact_size(
+            egui::vec2(text.size().x + SPACE_M + 8.0, CONTROL),
+            egui::Sense::hover(),
+        );
+        let dot = egui::pos2(rect.left() + 4.0, rect.center().y);
+        let green = egui::Color32::from_rgb(92, 214, 140);
+        if online {
+            ui.painter().circle_filled(dot, 7.0, green.gamma_multiply(0.18));
+        }
+        ui.painter().circle_filled(dot, 3.5, if online { green } else { SURFACE });
+        let label = egui::Rect::from_min_max(egui::pos2(rect.left() + 8.0 + SPACE_S, rect.top()), rect.max);
+        galley_in(ui.painter(), label, text, TEXT_WEAK);
+        response
     }
 
     // -- player bar ---------------------------------------------------------
@@ -1655,7 +1851,47 @@ impl App {
                 let mut bar = Bar::new(ui, ui.available_height(), center);
                 self.now_playing_ui(ctx, &mut bar.left);
                 self.transport_ui(ctx, &mut bar.middle);
+                self.volume_ui(&mut bar.right);
             });
+    }
+
+    /// Speaker (click to mute) and a slider, at the right end of the player bar.
+    fn volume_ui(&mut self, ui: &mut egui::Ui) {
+        ui.spacing_mut().item_spacing.x = SPACE_S;
+        let width = 96.0f32.min(ui.available_width() - CONTROL - SPACE_S);
+        if width < 40.0 {
+            return;
+        }
+        let (rect, response) = ui.allocate_exact_size(egui::vec2(width, CONTROL), egui::Sense::click_and_drag());
+        let track = egui::Rect::from_center_size(rect.center(), egui::vec2(width, 4.0));
+        let hot = response.hovered() || response.dragged();
+        if let Some(pointer) = response.interact_pointer_pos() {
+            self.volume = ((pointer.x - track.left()) / track.width()).clamp(0.0, 1.0);
+            self.muted = false;
+            self.player.set_volume(self.volume);
+        }
+        let level = if self.muted { 0.0 } else { self.volume };
+        let p = ui.painter();
+        p.rect_filled(track, PILL, SURFACE);
+        let mut filled = track;
+        filled.set_width(track.width() * level);
+        p.rect_filled(filled, PILL, if hot { ACCENT } else { TEXT_WEAK });
+        if hot {
+            p.circle_filled(egui::pos2(filled.right(), track.center().y), 6.0, TEXT);
+        }
+        let speaker = icon_button(ui, Icon::Volume, if self.muted { "Ton an" } else { "Stumm" });
+        if self.muted || self.volume == 0.0 {
+            // A slash through the speaker while it is silent.
+            let c = speaker.rect.center();
+            ui.painter().line_segment(
+                [c + egui::vec2(-8.0, -8.0), c + egui::vec2(8.0, 8.0)],
+                stroke(1.5, TEXT_WEAK),
+            );
+        }
+        if speaker.clicked() {
+            self.muted = !self.muted;
+            self.player.set_volume(if self.muted { 0.0 } else { self.volume });
+        }
     }
 
     fn now_playing_ui(&mut self, ctx: &egui::Context, ui: &mut egui::Ui) {
@@ -1683,7 +1919,7 @@ impl App {
 
         // Buttons sit a little above the middle to leave room for the line,
         // which only shows while something is loaded.
-        let buttons_y = if loaded { area.center().y - SPACE_M } else { area.center().y };
+        let buttons_y = area.center().y - SPACE_M;
         let play = egui::Rect::from_center_size(
             egui::pos2(area.center().x, buttons_y),
             egui::vec2(PLAY_BUTTON, PLAY_BUTTON),
@@ -1734,10 +1970,7 @@ impl App {
             }
         }
 
-        if !loaded {
-            return;
-        }
-        // Elapsed | line | total.
+        // Elapsed | line | total, dimmed while nothing is loaded so the bar never jumps.
         let line_y = area.center().y + PLAY_BUTTON / 2.0 + 2.0;
         let duration = song.as_ref().map_or(0, |song| song.duration);
         let elapsed = self.playback.elapsed.min(duration);
@@ -1745,7 +1978,7 @@ impl App {
         let (left, right) = if loaded {
             (label(format_duration(elapsed)), label(format_duration(duration)))
         } else {
-            (label("0:00".into()), label("0:00".into()))
+            (label("0:00".into()), label("–:––".into()))
         };
         let gutter = 40.0;
         let track = egui::Rect::from_min_max(
@@ -1810,13 +2043,67 @@ impl App {
             }
             View::Search => self.search_view(ctx, ui),
             View::ArtistAlbums { name, .. } => {
-                artist_header(ui, name, self.ready.albums.then_some(self.albums.len()));
-                ui.add_space(SPACE_XL);
-                self.album_grid(ctx, ui);
+                let name = name.clone();
+                self.artist_view(ctx, ui, &name);
             }
             View::Album { .. } => self.album_view(ctx, ui),
             View::Playlist { id, name } => self.playlist_view(ctx, ui, id, name),
         }
+    }
+
+    /// Artist page: their first cover as avatar and colour, name, then the albums.
+    fn artist_view(&mut self, ctx: &egui::Context, ui: &mut egui::Ui, name: &str) {
+        let albums = self.artist_albums.clone();
+        let cover = albums.first().map(|album| album.cover_art.clone()).unwrap_or_default();
+        self.ensure_cover(ctx, &cover);
+        if let Some(tint) = self.tints.get(&cover).copied() {
+            header_glow(ui, tint, HEADER_AVATAR);
+        }
+        let (_, rect) = ui.allocate_space(egui::vec2(ui.available_width(), HEADER_AVATAR));
+        let avatar = egui::Rect::from_min_size(rect.min, egui::vec2(HEADER_AVATAR, HEADER_AVATAR));
+        let round = egui::CornerRadius::same((HEADER_AVATAR / 2.0) as u8);
+        match self.textures.get(&cover) {
+            Some(texture) => {
+                ui.painter().add(
+                    egui::Shadow {
+                        offset: [0, 10],
+                        blur: 28,
+                        spread: 0,
+                        color: egui::Color32::from_black_alpha(110),
+                    }
+                    .as_shape(avatar, round),
+                );
+                egui::Image::new(egui::load::SizedTexture::new(texture.id(), avatar.size()))
+                    .corner_radius(round)
+                    .paint_at(ui, avatar);
+            }
+            None => paint_avatar(ui.painter(), avatar.center(), HEADER_AVATAR / 2.0, name),
+        }
+        let p = ui.painter();
+        let left = avatar.right() + SPACE_XL;
+        let eyebrow = p.layout_no_wrap("KÜNSTLER".to_owned(), strong(TEXT_CAPTION), ACCENT);
+        let title = p.layout_no_wrap(name.to_owned(), strong(TEXT_DISPLAY), TEXT);
+        let count = self
+            .ready
+            .artist_albums
+            .then(|| p.layout_no_wrap(album_count(albums.len()), font(TEXT_SMALL + 0.5), TEXT_WEAK));
+        let block = eyebrow.size().y + SPACE_XS + title.size().y + count.as_ref().map_or(0.0, |count| count.size().y + SPACE_XS);
+        let mut y = rect.center().y - block / 2.0;
+        for (galley, color) in [(eyebrow, ACCENT), (title, TEXT)] {
+            let height = galley.size().y;
+            p.galley(egui::pos2(left, y), galley, color);
+            y += height + SPACE_XS;
+        }
+        if let Some(count) = count {
+            p.galley(egui::pos2(left, y), count, TEXT_WEAK);
+        }
+        ui.add_space(SPACE_XL);
+        if albums.is_empty() {
+            list_state(ui, self.ready.artist_albums, Icon::Albums, "Alben werden geladen…", "keine Alben");
+            return;
+        }
+        // On an artist's own page the year says more than their name again.
+        self.album_tiles(ctx, ui, &albums, true);
     }
 
     fn album_grid(&mut self, ctx: &egui::Context, ui: &mut egui::Ui) {
@@ -1831,22 +2118,28 @@ impl App {
             );
             return;
         }
-        self.album_tiles(ctx, ui, &albums);
+        self.album_tiles(ctx, ui, &albums, false);
     }
 
     /// A grid of album covers that fills the width.
-    fn album_tiles(&mut self, ctx: &egui::Context, ui: &mut egui::Ui, albums: &[Album]) {
+    /// `years` puts the year under each title instead of the artist.
+    fn album_tiles(&mut self, ctx: &egui::Context, ui: &mut egui::Ui, albums: &[Album], years: bool) {
         let card = tile_width(ui.available_width(), SPACE_L, 176.0, 240.0);
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing = egui::vec2(SPACE_L, SPACE_XL);
             for album in albums {
                 self.ensure_cover(ctx, &album.cover_art);
+                let second = match (years, album.year) {
+                    (true, Some(year)) => year.to_string(),
+                    (true, None) => String::new(),
+                    (false, _) => album.artist.clone(),
+                };
                 let action = self.tile(
                     ui,
                     &album.id,
                     &album.cover_art,
                     &album.name,
-                    &album.artist,
+                    &second,
                     card,
                     true,
                 );
@@ -1946,7 +2239,7 @@ impl App {
         if !hit.albums.is_empty() {
             section_label(ui, "Alben");
             ui.add_space(SPACE_XS);
-            self.album_tiles(ctx, ui, &hit.albums);
+            self.album_tiles(ctx, ui, &hit.albums, false);
             ui.add_space(SPACE_M);
         }
         if !hit.songs.is_empty() {
@@ -1986,7 +2279,11 @@ impl App {
             list_state(ui, self.ready.songs, Icon::Note, "Titel werden geladen…", "Keine Titel");
             return;
         }
-        self.song_list(ctx, ui, &songs, Columns::NONE);
+        // A sampler names each track's artist; a plain album does not repeat it.
+        let album_artist = self.album.as_ref().map(|album| album.artist.clone()).unwrap_or_default();
+        let mixed = songs.iter().any(|song| song.artist != album_artist);
+        let columns = Columns { artist: mixed, album: false };
+        self.song_list(ctx, ui, &songs, columns);
     }
 
     fn playlist_view(&mut self, ctx: &egui::Context, ui: &mut egui::Ui, id: &str, name: &str) {
@@ -2020,27 +2317,8 @@ impl App {
         songs: &[Song],
     ) {
         self.ensure_cover(ctx, cover_id);
-        // The cover's colour washes down from the top of the view and fades out.
-        if let Some(tint) = self.tints.get(cover_id) {
-            let clip = ui.clip_rect();
-            let top = ui.cursor().top() - SPACE_XL;
-            let glow = egui::Rect::from_min_max(
-                egui::pos2(clip.left(), top),
-                egui::pos2(clip.right(), top + HEADER_COVER + SPACE_XL * 3.0),
-            );
-            let strong_tint = tint.gamma_multiply(0.32);
-            let mut mesh = egui::Mesh::default();
-            for (corner, color) in [
-                (glow.left_top(), strong_tint),
-                (glow.right_top(), strong_tint),
-                (glow.right_bottom(), egui::Color32::TRANSPARENT),
-                (glow.left_bottom(), egui::Color32::TRANSPARENT),
-            ] {
-                mesh.colored_vertex(corner, color);
-            }
-            mesh.add_triangle(0, 1, 2);
-            mesh.add_triangle(0, 2, 3);
-            ui.painter().add(egui::Shape::mesh(mesh));
+        if let Some(tint) = self.tints.get(cover_id).copied() {
+            header_glow(ui, tint, HEADER_COVER);
         }
         let mut row = zone(
             ui,
@@ -2198,7 +2476,7 @@ impl App {
             None => {
                 p.rect_filled(rect, radius, ELEVATED);
                 if !cover_id.is_empty() {
-                    p.rect_filled(rect, radius, hue_of(cover_id).gamma_multiply(0.1));
+                    p.rect_filled(rect, radius, hue_of(cover_id).gamma_multiply(0.16));
                 }
                 // A cover on its way breathes; an empty slot stays still.
                 let pulse = if self.pending_covers.contains(cover_id) && !self.failed_covers.contains(cover_id) {

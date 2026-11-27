@@ -3,7 +3,8 @@
 //! Two auth layers are supported because the server may sit behind a reverse
 //! proxy that asks for its own credentials:
 //!   * the Subsonic token (`t`/`s` from the password) - Navidrome's own login,
-//!   * an optional static header (`X-Api-Key`) and/or HTTP Basic for the proxy.
+//!   * optional static headers of any name (e.g. `X-Api-Key`) and/or HTTP
+//!     Basic for the proxy.
 
 use std::time::Duration;
 
@@ -16,11 +17,40 @@ pub struct Settings {
     pub base: String,
     pub user: String,
     pub password: String,
-    /// Sent as `X-Api-Key` on every request (the auth gate in front of the server).
+    /// Extra headers sent with every request, for the gate in front of the
+    /// server: `X-Api-Key`, a Cloudflare Access token, whatever it asks for.
+    pub headers: Vec<Header>,
+    /// The single `X-Api-Key` of older settings files; moved into `headers` on load.
+    #[serde(skip_serializing)]
     pub api_key: String,
     /// Optional HTTP Basic pair for the same gate.
     pub basic_user: String,
     pub basic_password: String,
+}
+
+/// One header sent to the gate on every request.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Header {
+    pub name: String,
+    pub value: String,
+}
+
+impl Settings {
+    /// Bring an older settings file up to date: its `api_key` becomes a header.
+    pub fn migrate(&mut self) {
+        let key = std::mem::take(&mut self.api_key);
+        if !key.is_empty() && !self.headers.iter().any(|header| header.name.eq_ignore_ascii_case("x-api-key")) {
+            self.headers.push(Header {
+                name: "X-Api-Key".into(),
+                value: key,
+            });
+        }
+    }
+
+    /// Whether any gate credentials are set.
+    pub fn has_gate(&self) -> bool {
+        self.headers.iter().any(|header| !header.value.is_empty()) || !self.basic_user.is_empty()
+    }
 }
 
 #[derive(Clone, Debug, Default)]
@@ -83,6 +113,21 @@ fn number(value: Option<&Value>) -> u64 {
 }
 
 impl Client {
+    /// The gate's headers and Basic credentials on `request`; rows with an
+    /// empty name or value are skipped.
+    fn gate(&self, mut request: reqwest::blocking::RequestBuilder) -> reqwest::blocking::RequestBuilder {
+        for header in &self.settings.headers {
+            let name = header.name.trim();
+            if !name.is_empty() && !header.value.is_empty() {
+                request = request.header(name, header.value.trim());
+            }
+        }
+        if !self.settings.basic_user.is_empty() {
+            request = request.basic_auth(&self.settings.basic_user, Some(&self.settings.basic_password));
+        }
+        request
+    }
+
     pub fn new(settings: Settings) -> Result<Self, String> {
         let http = reqwest::blocking::Client::builder()
             .timeout(Duration::from_secs(60))
@@ -112,12 +157,7 @@ impl Client {
         }
 
         let mut request = self.http.get(url);
-        if !self.settings.api_key.is_empty() {
-            request = request.header("X-Api-Key", &self.settings.api_key);
-        }
-        if !self.settings.basic_user.is_empty() {
-            request = request.basic_auth(&self.settings.basic_user, Some(&self.settings.basic_password));
-        }
+        request = self.gate(request);
 
         let response = request.send().map_err(|error| format!("{endpoint}: {error}"))?;
         let status = response.status();
@@ -278,12 +318,7 @@ impl Client {
             url.push_str(&urlencode(value));
         }
         let mut request = self.http.get(url);
-        if !self.settings.api_key.is_empty() {
-            request = request.header("X-Api-Key", &self.settings.api_key);
-        }
-        if !self.settings.basic_user.is_empty() {
-            request = request.basic_auth(&self.settings.basic_user, Some(&self.settings.basic_password));
-        }
+        request = self.gate(request);
         let response = request.send().map_err(|error| format!("{endpoint}: {error}"))?;
         if !response.status().is_success() {
             return Err(format!("{endpoint}: HTTP {}", response.status()));
@@ -349,4 +384,23 @@ fn urlencode(value: &str) -> String {
 
 pub fn format_duration(seconds: u64) -> String {
     format!("{}:{:02}", seconds / 60, seconds % 60)
+}
+
+#[cfg(test)]
+mod settings_tests {
+    use super::*;
+
+    #[test]
+    fn old_api_key_becomes_a_header_row() {
+        let mut settings: Settings =
+            serde_json::from_str(r#"{"base":"https://m.example","api_key":"k1"}"#).unwrap();
+        settings.migrate();
+        assert_eq!(settings.headers, vec![Header { name: "X-Api-Key".into(), value: "k1".into() }]);
+        // Saved again, the old field is gone and the row stays.
+        let saved = serde_json::to_string(&settings).unwrap();
+        assert!(!saved.contains("api_key"));
+        let mut again: Settings = serde_json::from_str(&saved).unwrap();
+        again.migrate();
+        assert_eq!(again.headers.len(), 1);
+    }
 }

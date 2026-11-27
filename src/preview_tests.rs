@@ -167,12 +167,16 @@ impl Shot {
         ctx.set_pixels_per_point(2.0);
         let (tx, rx) = channel();
         let app = App {
-            settings: Settings::default(),
+            settings: Settings {
+                base: "https://music.example.org".into(),
+                ..Default::default()
+            },
             logged_in: true,
             client: Some(Arc::new(Client::new(Settings::default()).unwrap())),
             view: View::Albums,
             artists: Vec::new(),
             albums: Vec::new(),
+            artist_albums: Vec::new(),
             album: None,
             songs: Vec::new(),
             playlists: Vec::new(),
@@ -180,6 +184,10 @@ impl Shot {
             search_hit: SearchHit::default(),
             now_playing: None,
             queue: Vec::new(),
+            volume: 0.7,
+            muted: false,
+            back: Vec::new(),
+            forward: Vec::new(),
             textures: HashMap::new(),
             tints: HashMap::new(),
             pending_covers: HashSet::new(),
@@ -191,13 +199,7 @@ impl Shot {
             status: None,
             login_error: None,
             show_gateway: false,
-            ready: Ready {
-                albums: true,
-                artists: true,
-                playlists: true,
-                songs: true,
-                search: true,
-            },
+            ready: Ready::SETTLED,
             stream_pending: false,
             autoplay: None,
             playback: Playback::default(),
@@ -432,8 +434,12 @@ impl Shot {
         app.tints.clear();
         app.pending_covers.clear();
         app.failed_covers.clear();
-        app.status = None;
+        app.status = Some("Server 0.58.0".into());
         app.login_error = None;
+        app.show_gateway = false;
+        app.back.clear();
+        app.forward.clear();
+        app.artist_albums.clear();
         app.loading = 0;
         app.stream_pending = false;
         app.autoplay = None;
@@ -483,6 +489,16 @@ fn preview_login_and_albums() {
     shot.scene(FULL).logged_in = false;
     shot.shot("01-login", None);
 
+    let app = shot.scene(FULL);
+    app.logged_in = false;
+    app.show_gateway = true;
+    app.settings.headers = vec![
+        Header { name: "X-Api-Key".into(), value: "secret-key".into() },
+        Header { name: "CF-Access-Client-Id".into(), value: "client.access".into() },
+    ];
+    shot.shot("01b-login-headers", None);
+    shot.app.settings.headers.clear();
+
     let app = shot.scene(MIN);
     app.logged_in = false;
     app.login_error =
@@ -530,12 +546,13 @@ fn preview_browse() {
     shot.app.view = View::ArtistAlbums { id: "a-1".into(), name: "Tocotronic".into() };
     let albums = library()[..4].to_vec();
     shot.covers(&ids(&album_ids(&albums)));
-    shot.app.albums = albums;
+    shot.app.artist_albums = albums;
+    shot.app.back = vec![View::Artists];
     shot.shot("10-artist-albums", None);
 
     shot.scene(MIN);
     shot.app.view = View::ArtistAlbums { id: "a-13".into(), name: "Édith Piaf".into() };
-    shot.app.ready.albums = false;
+    shot.app.ready.artist_albums = false;
     shot.shot("11-artist-loading-min", None);
 }
 
@@ -546,6 +563,7 @@ fn preview_tracks() {
     shot.covers(&ids(&album_ids(&library())));
     shot.app.albums = library();
     shot.app.view = View::Album { id: "al-1".into() };
+    shot.app.back = vec![View::Albums];
     shot.app.album = Some(library()[0].clone());
     shot.app.songs = tracks();
     shot.app.now_playing = Some(tracks()[2].clone());

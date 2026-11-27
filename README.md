@@ -13,12 +13,15 @@ them. klang sends the proxy's headers itself.
 - Library browsing: albums (grid with covers), artists, playlists, search
 - Album and playlist views with track numbers, duration and one-click play
 - Queue: playing from a list keeps the list; previous/next, auto-advance at
-  the end of a track, click on the progress line to seek
+  the end of a track, click on the progress line to seek, volume and mute
+- Back/forward through the views visited
 - Cover art, loaded lazily and cached as GPU textures
 - Plays MP3, FLAC, Ogg/Vorbis, WAV and AAC (Symphonia via rodio)
 - **Two auth layers**, because self-hosted servers usually sit behind a proxy:
   - Subsonic token auth (`u`/`t`/`s`) for Navidrome itself
-  - an optional static header (`X-Api-Key`) and/or HTTP Basic for the proxy
+  - any number of static headers for the proxy (`X-Api-Key` is only the
+    example; a Cloudflare Access pair or any custom header works the same),
+    and/or HTTP Basic
 - Settings stored in `~/Library/Application Support/klang/settings.json`
 - All network and audio work on background threads; the UI never blocks
 
@@ -56,8 +59,11 @@ asks for its own credentials first, add them too:
 | --- | --- |
 | Server | `https://music.example.org` (no trailing slash needed) |
 | Benutzer / Passwort | Navidrome login |
-| API-Key | sent as `X-Api-Key` on every request |
-| Basic Auth | sent as `Authorization: Basic …` when set |
+| Gateway → Header | name and value, sent on every request; add as many rows as the proxy needs (`X-Api-Key` is just the placeholder) |
+| Gateway → Basic Auth | sent as `Authorization: Basic …` when set |
+
+Older settings files with a single `api_key` are read as an `X-Api-Key`
+header row.
 
 ## Status
 

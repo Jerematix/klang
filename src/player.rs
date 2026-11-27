@@ -12,6 +12,8 @@ pub enum Command {
     Toggle,
     /// Jump to this many seconds into the track.
     Seek(u64),
+    /// Loudness from 0 (silent) to 1 (as recorded).
+    Volume(f32),
 }
 
 #[derive(Clone, Copy, Default)]
@@ -40,6 +42,7 @@ impl Player {
                 return;
             };
             let mut sink = rodio::Sink::connect_new(stream.mixer());
+            let mut volume = 1.0;
 
             loop {
                 // Wake up a few times a second so the elapsed time stays current.
@@ -62,6 +65,7 @@ impl Player {
                     Command::Play(bytes) => {
                         sink.stop();
                         sink = rodio::Sink::connect_new(stream.mixer());
+                        sink.set_volume(volume);
                         match rodio::Decoder::new(Cursor::new(bytes)) {
                             Ok(decoder) => {
                                 sink.append(decoder);
@@ -84,6 +88,10 @@ impl Player {
                             state.paused = true;
                         }
                     }
+                    Command::Volume(level) => {
+                        volume = level;
+                        sink.set_volume(level);
+                    }
                     Command::Seek(seconds) => {
                         if sink.try_seek(Duration::from_secs(seconds)).is_ok() {
                             shared.lock().unwrap().elapsed = seconds;
@@ -102,6 +110,10 @@ impl Player {
 
     pub fn toggle(&self) {
         let _ = self.tx.send(Command::Toggle);
+    }
+
+    pub fn set_volume(&self, level: f32) {
+        let _ = self.tx.send(Command::Volume(level.clamp(0.0, 1.0)));
     }
 
     pub fn seek(&self, seconds: u64) {
