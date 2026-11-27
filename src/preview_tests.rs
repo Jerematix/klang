@@ -41,6 +41,8 @@ fn song(id: &str, title: &str, artist: &str, album_name: &str, track: u64, durat
         track,
         starred: false,
         play_count: 0,
+        album_id: "al-1".into(),
+        artist_id: "a-1".into(),
     }
 }
 
@@ -233,6 +235,7 @@ impl Shot {
             wishes: HashMap::new(),
             wishes_checked: 0.0,
             refresh_search_at: None,
+            sheet: None,
             settings_open: false,
             focus_search: false,
             speakers_open: false,
@@ -887,4 +890,27 @@ fn preview_phone() {
     shot.photos(&artists()[..2], 2);
     shot.app.search_hit = SearchHit { artists: artists()[..2].to_vec(), albums: all[..4].to_vec(), songs: tracks() };
     shot.shot("34-phone-search", None);
+
+    let app = shot.scene(PHONE);
+    app.logged_in = false;
+    shot.shot("35-phone-login", None);
+
+    shot.scene(PHONE);
+    shot.covers(&ids(&album_ids(&all)));
+    shot.app.albums = all.clone();
+    shot.app.recent = vec![
+        api::Recent { kind: "album".into(), id: "al-1".into(), name: "K.O.O.K".into(), cover: "cover-al-1".into() },
+        api::Recent { kind: "favorites".into(), id: "favorites".into(), name: "Lieblingssongs".into(), cover: String::new() },
+        api::Recent { kind: "album".into(), id: "al-3".into(), name: "III".into(), cover: "cover-al-3".into() },
+        api::Recent { kind: "album".into(), id: "al-6".into(), name: "Wall of Eyes".into(), cover: "cover-al-6".into() },
+    ];
+    shot.shot("36-phone-home", None);
+
+    shot.scene(PHONE);
+    shot.covers(&ids(&album_ids(&all)));
+    shot.app.view = View::Album { id: "al-1".into() };
+    shot.app.album = Some(all[0].clone());
+    shot.app.songs = tracks();
+    shot.app.sheet = Some((tracks()[3].clone(), false));
+    shot.shot("37-phone-sheet", None);
 }

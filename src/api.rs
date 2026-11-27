@@ -97,6 +97,9 @@ pub struct Song {
     pub starred: bool,
     /// How often it was played to the end, counted on the server.
     pub play_count: u64,
+    /// Where it belongs, for "Zum Album" and "Zum Künstler".
+    pub album_id: String,
+    pub artist_id: String,
 }
 
 /// A track from the streaming catalogue, maybe not in the library yet.
@@ -789,6 +792,8 @@ fn songs_from(value: Option<&Value>) -> Vec<Song> {
                     track: number(item.get("track")),
                     starred: item.get("starred").is_some(),
                     play_count: number(item.get("playCount")),
+                    album_id: text(item.get("albumId")),
+                    artist_id: text(item.get("artistId")),
                 })
                 .collect()
         })

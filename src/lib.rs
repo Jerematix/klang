@@ -77,6 +77,9 @@ const HEADER_ROW: f32 = 32.0;
 const INDEX_WIDTH: f32 = 44.0;
 const DURATION_WIDTH: f32 = 48.0;
 const HEART_WIDTH: f32 = 28.0;
+const MORE_WIDTH: f32 = 36.0;
+/// Track rows on a phone: taller, for a thumb.
+const ROW_HEIGHT_TOUCH: f32 = 52.0;
 const SEARCH_WIDTH: f32 = 320.0;
 const PLAY_BUTTON: f32 = 40.0;
 const COVER_THUMB: f32 = 56.0;
@@ -716,11 +719,11 @@ fn is_phone(ctx: &egui::Context) -> bool {
 /// Room for the status bar and the home indicator on an iPhone, which egui
 /// draws under; nothing elsewhere.
 fn safe_top() -> f32 {
-    if cfg!(target_os = "ios") { 48.0 } else if cfg!(target_os = "android") { 34.0 } else { 0.0 }
+    if cfg!(target_os = "ios") { 56.0 } else if cfg!(target_os = "android") { 34.0 } else { 0.0 }
 }
 
 fn safe_bottom() -> f32 {
-    if cfg!(target_os = "ios") { 24.0 } else if cfg!(target_os = "android") { 18.0 } else { 0.0 }
+    if cfg!(target_os = "ios") { 30.0 } else if cfg!(target_os = "android") { 18.0 } else { 0.0 }
 }
 
 /// Recent places listed in the sidebar.
@@ -1333,6 +1336,8 @@ enum RowAction {
     None,
     Play,
     Heart,
+    /// Open the action sheet (phone: "⋯" or a long press).
+    Sheet,
     PlayNext,
     Enqueue,
     Remove,
@@ -1365,6 +1370,8 @@ impl Columns {
 struct Cells {
     title: (f32, f32),
     heart: (f32, f32),
+    /// The "⋯" button that opens the action sheet, on a phone's width.
+    more: Option<(f32, f32)>,
     artist: Option<(f32, f32)>,
     album: Option<(f32, f32)>,
     duration: (f32, f32),
@@ -1372,7 +1379,10 @@ struct Cells {
 
 /// Lay the cells of a track row out from right to left; the title takes what is left.
 fn cells(width: f32, columns: Columns) -> Cells {
-    let duration = (width - SPACE_M - DURATION_WIDTH, DURATION_WIDTH);
+    // On a narrow (touch) width a "⋯" sits at the end, where hover menus cannot.
+    let more = (width < NARROW).then(|| (width - MORE_WIDTH, MORE_WIDTH));
+    let end_of_row = more.map_or(width - SPACE_M, |(x, _)| x);
+    let duration = (end_of_row - DURATION_WIDTH, DURATION_WIDTH);
     let heart = (duration.0 - SPACE_S - HEART_WIDTH, HEART_WIDTH);
     let mut end = heart.0 - SPACE_M;
     let mut take = |cell_width: f32| {
@@ -1390,6 +1400,7 @@ fn cells(width: f32, columns: Columns) -> Cells {
     Cells {
         title: (INDEX_WIDTH, (end - INDEX_WIDTH).max(0.0)),
         heart,
+        more,
         artist,
         album,
         duration,
@@ -1575,6 +1586,8 @@ struct App {
     wishes: HashMap<String, Request>,
     wishes_checked: f64,
     refresh_search_at: Option<f64>,
+    /// The action sheet on a phone: for this song, and whether it sits in the queue.
+    sheet: Option<(Song, bool)>,
     /// The settings popup is open.
     settings_open: bool,
     /// The search field takes the keyboard on the next frame (the phone's search tab).
@@ -1677,6 +1690,7 @@ impl App {
             wishes: HashMap::new(),
             wishes_checked: 0.0,
             refresh_search_at: None,
+            sheet: None,
             settings_open: false,
             focus_search: false,
             speakers_open: false,
@@ -2021,8 +2035,10 @@ impl App {
         section_heading(ui, "Läuft gerade");
         song_header(ui, &cells);
         ui.spacing_mut().item_spacing.y = 0.0;
-        if let RowAction::Heart = self.song_row(ui, &now, &cells, true) {
-            self.toggle_heart(ctx, &now.id);
+        match self.song_row(ui, &now, &cells, true) {
+            RowAction::Heart => self.toggle_heart(ctx, &now.id),
+            RowAction::Sheet => self.sheet = Some((now.clone(), false)),
+            _ => {}
         }
         ui.add_space(SPACE_XL);
         ui.horizontal(|ui| {
@@ -2063,6 +2079,7 @@ impl App {
                         self.queue.insert(position + 1, moved);
                     }
                 }
+                RowAction::Sheet => self.sheet = Some((song.clone(), true)),
                 RowAction::Enqueue | RowAction::None => {}
             }
         }
@@ -2505,6 +2522,7 @@ impl App {
             self.phone_top_bar(ctx);
             self.phone_bottom(ctx);
             self.content_panel(ctx);
+            self.action_sheet(ctx);
             return;
         }
         self.sidebar(ctx);
@@ -2538,6 +2556,104 @@ impl App {
                     });
                 });
             });
+    }
+
+    /// The phone's answer to the right-click menu: a sheet from the bottom with
+    /// the song on top and big rows for what can be done with it.
+    fn action_sheet(&mut self, ctx: &egui::Context) {
+        let Some((song, queued)) = self.sheet.clone() else {
+            return;
+        };
+        let screen = ctx.screen_rect();
+        let mut close = false;
+        // The dimmed page behind; a tap on it closes the sheet.
+        egui::Area::new(egui::Id::new("sheet-shade"))
+            .order(egui::Order::Foreground)
+            .fixed_pos(screen.min)
+            .show(ctx, |ui| {
+                let (rect, response) = ui.allocate_exact_size(screen.size(), egui::Sense::click());
+                ui.painter().rect_filled(rect, 0.0, egui::Color32::from_black_alpha(150));
+                close |= response.clicked();
+            });
+        let hearted = self.hearts.contains(&song.id);
+        let mut actions: Vec<(Icon, &str, &str)> = vec![(Icon::Next, "Als Nächstes spielen", "next")];
+        if queued {
+            actions.push((Icon::Close, "Aus der Warteschlange entfernen", "remove"));
+        } else {
+            actions.push((Icon::Queue, "Zur Warteschlange hinzufügen", "enqueue"));
+        }
+        actions.push(if hearted {
+            (Icon::Heart, "Herz entfernen", "heart")
+        } else {
+            (Icon::HeartOutline, "Herz geben", "heart")
+        });
+        if !song.album_id.is_empty() {
+            actions.push((Icon::Albums, "Zum Album", "album"));
+        }
+        if !song.artist_id.is_empty() {
+            actions.push((Icon::Artists, "Zum Künstler", "artist"));
+        }
+        let height = 76.0 + actions.len() as f32 * 56.0 + safe_bottom() + SPACE_L;
+        let mut chosen = None;
+        egui::Area::new(egui::Id::new("sheet"))
+            .order(egui::Order::Foreground)
+            .fixed_pos(egui::pos2(screen.left(), screen.bottom() - height))
+            .show(ctx, |ui| {
+                let rect = egui::Rect::from_min_size(egui::pos2(screen.left(), screen.bottom() - height), egui::vec2(screen.width(), height));
+                ui.painter().rect_filled(rect, egui::CornerRadius { nw: 18, ne: 18, sw: 0, se: 0 }, ELEVATED);
+                // A grab handle, then the song.
+                let handle = egui::Rect::from_center_size(rect.center_top() + egui::vec2(0.0, 10.0), egui::vec2(36.0, 4.0));
+                ui.painter().rect_filled(handle, egui::CornerRadius::same(2), SURFACE);
+                let thumb = egui::Rect::from_min_size(rect.left_top() + egui::vec2(SPACE_L, 24.0), egui::vec2(44.0, 44.0));
+                self.paint_cover(ui, &song.cover_art, thumb, RADIUS_S);
+                let left = thumb.right() + SPACE_M;
+                let width = rect.right() - SPACE_L - left;
+                let title = text_line(ui, &song.title, width, strong(TEXT_BODY), TEXT, egui::Align::Min);
+                let artist = text_line(ui, &song.artist, width, font(TEXT_SMALL), TEXT_WEAK, egui::Align::Min);
+                let title_height = title.size().y;
+                ui.painter().galley(egui::pos2(left, thumb.top() + 3.0), title, TEXT);
+                ui.painter().galley(egui::pos2(left, thumb.top() + 5.0 + title_height), artist, TEXT_WEAK);
+                let mut y = thumb.bottom() + SPACE_S;
+                for (icon, label, key) in &actions {
+                    let row = egui::Rect::from_min_size(egui::pos2(rect.left(), y), egui::vec2(rect.width(), 56.0));
+                    let response = ui.interact(row, ui.id().with(("sheet", *key)), egui::Sense::click());
+                    if response.is_pointer_button_down_on() {
+                        ui.painter().rect_filled(row, 0.0, hover_fill());
+                    }
+                    let color = if *key == "heart" && hearted { ACCENT } else { TEXT };
+                    paint_icon(ui.painter(), *icon, row.left_center() + egui::vec2(SPACE_L + 12.0, 0.0), 20.0, color);
+                    let text = ui.painter().layout_no_wrap((*label).to_owned(), font(TEXT_BODY + 1.0), TEXT);
+                    ui.painter().galley(row.left_center() + egui::vec2(SPACE_L + 40.0, -text.size().y / 2.0), text, TEXT);
+                    if response.clicked() {
+                        chosen = Some(*key);
+                    }
+                    y += 56.0;
+                }
+            });
+        if let Some(key) = chosen {
+            match key {
+                "next" => self.play_next(ctx, &song),
+                "enqueue" => self.enqueue(ctx, &song),
+                "remove" => {
+                    if let Some(position) = self.queue_position() {
+                        if let Some(offset) = self.queue[position + 1..].iter().position(|s| s.id == song.id) {
+                            self.queue.remove(position + 1 + offset);
+                        }
+                    }
+                }
+                "heart" => self.toggle_heart(ctx, &song.id),
+                "album" => self.navigate(ctx, View::Album { id: song.album_id.clone() }),
+                "artist" => self.navigate(
+                    ctx,
+                    View::ArtistAlbums { id: song.artist_id.clone(), name: song.artist.clone() },
+                ),
+                _ => {}
+            }
+            close = true;
+        }
+        if close {
+            self.sheet = None;
+        }
     }
 
     /// The mini player over the tab bar.
@@ -2695,6 +2811,18 @@ impl App {
     // -- login --------------------------------------------------------------
 
     fn login_ui(&mut self, ctx: &egui::Context) {
+        if is_phone(ctx) {
+            // A phone gets the whole screen: no card, the form at the top so the
+            // keyboard leaves it visible, room for the status bar.
+            egui::CentralPanel::default()
+                .frame(surface(BG, egui::Margin { left: 24, right: 24, top: (safe_top() + 40.0) as i8, bottom: 24 }))
+                .show(ctx, |ui| {
+                    let rect = ctx.screen_rect();
+                    glow(ui.painter(), rect.center_top() + egui::vec2(0.0, 120.0), rect.width(), 0.07);
+                    egui::ScrollArea::vertical().show(ui, |ui| self.login_form(ui, ctx));
+                });
+            return;
+        }
         egui::CentralPanel::default()
             .frame(surface(BG, egui::Margin::same(0)))
             .show(ctx, |ui| {
@@ -2740,12 +2868,13 @@ impl App {
             basic_password,
             ..
         } = &mut self.settings;
-        ui.set_width(LOGIN_WIDTH);
+        let width = LOGIN_WIDTH.min(ui.available_width());
+        ui.set_width(width);
         ui.spacing_mut().item_spacing = egui::vec2(SPACE_M, 6.0);
         ui.visuals_mut().text_edit_bg_color = Some(SURFACE);
 
         // Logo and subtitle, both centered.
-        let (_, brand) = ui.allocate_space(egui::vec2(LOGIN_WIDTH, TEXT_DISPLAY * 1.3));
+        let (_, brand) = ui.allocate_space(egui::vec2(width, TEXT_DISPLAY * 1.3));
         let tile = 34.0;
         let width = logo_width(ui.painter(), tile);
         paint_logo(ui.painter(), egui::pos2(brand.center().x - width / 2.0, brand.center().y), tile);
@@ -3509,6 +3638,10 @@ impl App {
         let view = self.view.clone();
         match &view {
             View::Albums => {
+                // The phone has no sidebar: what was played lately leads its first tab.
+                if is_phone(ctx) && !self.recent.is_empty() {
+                    self.recent_strip(ctx, ui);
+                }
                 view_heading(ui, "Alben", (!self.albums.is_empty()).then(|| self.albums.len().to_string()));
                 self.album_grid(ctx, ui);
             }
@@ -3761,6 +3894,45 @@ impl App {
         );
         let (artist, title, album) = (artist.to_owned(), title.map(str::to_owned), album.to_owned());
         self.spawn(ctx, move |client| Msg::Wished(key, client.wish(&artist, title.as_deref(), &album)));
+    }
+
+    /// "Zuletzt gehört" as a row of covers that scrolls sideways.
+    fn recent_strip(&mut self, ctx: &egui::Context, ui: &mut egui::Ui) {
+        section_heading(ui, "Zuletzt gehört");
+        let recent = self.recent.clone();
+        egui::ScrollArea::horizontal().id_salt("recent-strip").show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = SPACE_M;
+                for item in recent.iter().take(12) {
+                    self.ensure_cover(ctx, &item.cover);
+                    let side = 112.0;
+                    let (rect, response) = ui.allocate_exact_size(egui::vec2(side, side + 40.0), egui::Sense::click());
+                    let cover = egui::Rect::from_min_size(rect.min, egui::vec2(side, side));
+                    let round = item.kind == "artist";
+                    let radius = if round { egui::CornerRadius::same(56) } else { RADIUS_M };
+                    match (item.kind.as_str(), self.textures.get(&item.cover)) {
+                        ("favorites", _) => {
+                            ui.painter().rect_filled(cover, radius, accent_tint(0.25));
+                            paint_icon(ui.painter(), Icon::Heart, cover.center(), 40.0, ACCENT);
+                        }
+                        (_, Some(texture)) => {
+                            egui::Image::new(egui::load::SizedTexture::new(texture.id(), cover.size()))
+                                .corner_radius(radius)
+                                .paint_at(ui, cover);
+                        }
+                        _ => {
+                            ui.painter().rect_filled(cover, radius, ELEVATED);
+                        }
+                    }
+                    let name = text_line(ui, &item.name, side, strong(TEXT_SMALL + 0.5), TEXT, egui::Align::Min);
+                    ui.painter().galley(cover.left_bottom() + egui::vec2(0.0, SPACE_S), name, TEXT);
+                    if response.clicked() {
+                        self.open_recent(ctx, item);
+                    }
+                }
+            });
+        });
+        ui.add_space(SPACE_L);
     }
 
     fn album_grid(&mut self, ctx: &egui::Context, ui: &mut egui::Ui) {
@@ -4110,6 +4282,7 @@ impl App {
                 RowAction::Heart => self.toggle_heart(ctx, &song.id),
                 RowAction::PlayNext => self.play_next(ctx, song),
                 RowAction::Enqueue => self.enqueue(ctx, song),
+                RowAction::Sheet => self.sheet = Some((song.clone(), false)),
                 RowAction::Remove => {}
                 RowAction::Play => {
                     let current = self.now_playing.as_ref().is_some_and(|now| now.id == song.id);
@@ -4127,8 +4300,9 @@ impl App {
     /// One track: a click plays it, a click on its heart hearts it, a right
     /// click offers the queue (`queued`: the row is in the queue view itself).
     fn song_row(&self, ui: &mut egui::Ui, song: &Song, cells: &Cells, queued: bool) -> RowAction {
+        let touch = cells.more.is_some();
         let (rect, response) = ui.allocate_exact_size(
-            egui::vec2(ui.available_width(), ROW_HEIGHT),
+            egui::vec2(ui.available_width(), if touch { ROW_HEIGHT_TOUCH } else { ROW_HEIGHT }),
             egui::Sense::click(),
         );
         let current = self.now_playing.as_ref().is_some_and(|now| now.id == song.id);
@@ -4185,13 +4359,24 @@ impl App {
         let hearted = self.hearts.contains(&song.id);
         let heart_rect = cell(cells.heart);
         let heart = ui.interact(heart_rect, response.id.with("heart"), egui::Sense::click());
-        if hearted || hovered || heart.hovered() {
+        // No hover on a touch screen: the empty heart stays visible, faintly.
+        if hearted || hovered || heart.hovered() || touch {
             let (icon, color) = match (hearted, heart.hovered()) {
                 (true, _) => (Icon::Heart, ACCENT),
                 (false, true) => (Icon::HeartOutline, TEXT),
                 (false, false) => (Icon::HeartOutline, TEXT_WEAK),
             };
             paint_icon(ui.painter(), icon, heart_rect.center(), 16.0, color);
+        }
+        if let Some(more) = cells.more {
+            let more_rect = cell(more);
+            let tap = ui.interact(more_rect, response.id.with("more"), egui::Sense::click());
+            for dx in [-6.0, 0.0, 6.0] {
+                ui.painter().circle_filled(more_rect.center() + egui::vec2(dx, 0.0), 2.0, TEXT_WEAK);
+            }
+            if tap.clicked() || response.long_touched() {
+                return RowAction::Sheet;
+            }
         }
         let mut menu = RowAction::None;
         response.context_menu(|ui| {
