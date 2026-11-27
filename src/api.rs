@@ -30,6 +30,9 @@ pub struct Settings {
     /// and a long-lived token.
     pub speakers_url: String,
     pub speakers_token: String,
+    /// Offer what the library lacks from the catalogue, fetched to the server
+    /// (Lidarr for the album, the importer for the song right away).
+    pub downloads: bool,
 }
 
 /// One header sent to the gate on every request.
@@ -42,6 +45,11 @@ pub struct Header {
 impl Settings {
     /// Bring an older settings file up to date: its `api_key` becomes a header.
     pub fn migrate(&mut self) {
+        // Music Assistant moved from the VPN-only "music-assistant.k3s.…" to the
+        // public "music-assistant.…" behind the gate.
+        if self.speakers_url.contains("music-assistant.k3s.") {
+            self.speakers_url = self.speakers_url.replace("music-assistant.k3s.", "music-assistant.");
+        }
         let key = std::mem::take(&mut self.api_key);
         if !key.is_empty() && !self.headers.iter().any(|header| header.name.eq_ignore_ascii_case("x-api-key")) {
             self.headers.push(Header {
@@ -604,9 +612,9 @@ impl Client {
     }
 
     /// Ask the server to fetch a track (`title` set) or every album of an artist.
-    pub fn wish(&self, artist: &str, title: Option<&str>) -> Result<Request, String> {
+    pub fn wish(&self, artist: &str, title: Option<&str>, album: &str) -> Result<Request, String> {
         let (path, body) = match title {
-            Some(title) => ("track", serde_json::json!({ "artist": artist, "title": title })),
+            Some(title) => ("track", serde_json::json!({ "artist": artist, "title": title, "album": album })),
             None => ("artist", serde_json::json!({ "name": artist })),
         };
         let url = format!("{}/klang-requests/{path}", self.settings.base.trim_end_matches('/'));

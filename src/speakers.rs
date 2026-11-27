@@ -19,14 +19,25 @@ pub struct Speaker {
 pub struct MusicAssistant {
     url: String,
     token: String,
+    /// The gate in front of it (the same as Navidrome's): headers and Basic.
+    headers: Vec<(String, String)>,
+    basic: Option<(String, String)>,
     http: reqwest::blocking::Client,
 }
 
 impl MusicAssistant {
-    pub fn new(url: &str, token: &str) -> Self {
+    pub fn new(settings: &crate::api::Settings) -> Self {
         Self {
-            url: url.trim().trim_end_matches('/').to_owned(),
-            token: token.trim().to_owned(),
+            url: settings.speakers_url.trim().trim_end_matches('/').to_owned(),
+            token: settings.speakers_token.trim().to_owned(),
+            headers: settings
+                .headers
+                .iter()
+                .filter(|h| !h.name.trim().is_empty() && !h.value.is_empty())
+                .map(|h| (h.name.trim().to_owned(), h.value.trim().to_owned()))
+                .collect(),
+            basic: (!settings.basic_user.is_empty())
+                .then(|| (settings.basic_user.clone(), settings.basic_password.clone())),
             http: reqwest::blocking::Client::builder()
                 .timeout(std::time::Duration::from_secs(15))
                 .build()
@@ -35,9 +46,15 @@ impl MusicAssistant {
     }
 
     fn command(&self, command: &str, args: Value) -> Result<Value, String> {
-        let response = self
-            .http
-            .post(format!("{}/api", self.url))
+        // The gate reads X-Api-Key or Basic; Music Assistant reads the bearer token.
+        let mut request = self.http.post(format!("{}/api", self.url));
+        for (name, value) in &self.headers {
+            request = request.header(name, value);
+        }
+        if let Some((user, password)) = &self.basic {
+            request = request.basic_auth(user, Some(password));
+        }
+        let response = request
             .bearer_auth(&self.token)
             .json(&json!({ "message_id": "klang", "command": command, "args": args }))
             .send()
@@ -46,7 +63,7 @@ impl MusicAssistant {
         let body = response.text().map_err(|error| format!("Music Assistant: {error}"))?;
         if !status.is_success() {
             let hint = match status.as_u16() {
-                401 | 403 => " (Token prüfen)",
+                401 | 403 => " (Gateway-Header und Music-Assistant-Token prüfen)",
                 503 => " (noch nicht eingerichtet?)",
                 _ => "",
             };

@@ -233,6 +233,7 @@ impl Shot {
             wishes: HashMap::new(),
             wishes_checked: 0.0,
             refresh_search_at: None,
+            settings_open: false,
             speakers_open: false,
             speakers: None,
             casting: None,
@@ -721,6 +722,15 @@ fn preview_tracks() {
     shot.shot("12d-speakers", None);
 
     shot.scene(FULL);
+    shot.covers(&ids(&album_ids(&library())));
+    shot.app.albums = library();
+    shot.app.settings_open = true;
+    shot.app.settings.downloads = true;
+    shot.app.settings.speakers_url = "https://music-assistant.example.org".into();
+    shot.shot("12e-settings", None);
+    shot.app.settings.downloads = false;
+
+    shot.scene(FULL);
     shot.pending(&["cover-p-1"]);
     shot.app.view = View::Playlist { id: "p-1".into(), name: "Fahrrad".into() };
     shot.app.ready.songs = false;
@@ -776,6 +786,7 @@ fn preview_search_and_status() {
     shot.scene(FULL);
     shot.covers(&ids(&album_ids(&library())));
     shot.app.search = "milky chance".into();
+    shot.app.settings.downloads = true;
     shot.app.view = View::Search;
     let stolen = Song { title: "Stolen Dance".into(), artist: "Milky Chance".into(), album: "Sadnecessary".into(), ..tracks()[0].clone() };
     shot.app.search_hit = SearchHit { artists: vec![], albums: vec![], songs: vec![stolen] };
