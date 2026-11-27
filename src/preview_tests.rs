@@ -228,7 +228,11 @@ impl Shot {
             now_playing: None,
             queue: Vec::new(),
             streams: Vec::new(),
-            fetching: HashSet::new(),
+            speakers_open: false,
+            speakers: None,
+            casting: None,
+            notice: None,
+            notice_at: None,
             typed_at: None,
             announced: None,
             scrobbled: None,
@@ -491,6 +495,9 @@ impl Shot {
         app.back.clear();
         app.forward.clear();
         app.hearts.clear();
+        app.speakers_open = false;
+        app.speakers = None;
+        app.casting = None;
         app.shuffle = false;
         app.queue_source.clear();
         app.artist_albums.clear();
@@ -658,6 +665,35 @@ fn preview_tracks() {
     shot.app.hearts = favorites.iter().map(|song| song.id.clone()).collect();
     shot.app.songs = favorites;
     shot.shot("12b-favorites", None);
+
+    shot.scene(FULL);
+    shot.covers(&ids(&album_ids(&library())));
+    shot.app.view = View::Queue;
+    shot.app.back = vec![View::Albums];
+    shot.app.now_playing = Some(tracks()[2].clone());
+    shot.app.queue = tracks();
+    shot.app.hearts = ["s-6".to_string()].into();
+    shot.playing = Some(true);
+    shot.shot("12c-queue", None);
+
+    shot.scene(FULL);
+    shot.covers(&ids(&album_ids(&library())));
+    shot.app.view = View::Album { id: "al-1".into() };
+    shot.app.album = Some(library()[0].clone());
+    shot.app.songs = tracks();
+    shot.app.now_playing = Some(tracks()[0].clone());
+    shot.app.queue = tracks();
+    shot.app.speakers_open = true;
+    shot.app.settings.speakers_url = "https://music-assistant.example.org".into();
+    shot.app.settings.speakers_token = "token".into();
+    shot.app.speakers = Some(Ok(vec![
+        speakers::Speaker { id: "echo-1".into(), name: "Echo Küche".into(), kind: "alexa".into() },
+        speakers::Speaker { id: "echo-2".into(), name: "Echo Wohnzimmer".into(), kind: "alexa".into() },
+        speakers::Speaker { id: "sonos-1".into(), name: "Sonos Bad".into(), kind: "sonos".into() },
+    ]));
+    shot.app.casting = Some("Echo Küche".into());
+    shot.playing = Some(false);
+    shot.shot("12d-speakers", None);
 
     shot.scene(FULL);
     shot.pending(&["cover-p-1"]);

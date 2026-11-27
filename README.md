@@ -27,6 +27,13 @@ them. klang sends the proxy's headers itself.
   what was played most), then the albums
 - Plays are counted on the server (Subsonic `scrobble`): "now playing" at the
   start, a play after half the song or four minutes
+- Queue: right click a track for "Als Nächstes spielen" / "Zur Warteschlange
+  hinzufügen"; the queue button in the player bar shows what plays next
+  (click to jump, right click to move up or remove)
+- Streams start once the first 30 seconds are in; the rest loads while it plays
+- Speakers: send the queue to an Alexa (or Sonos, Chromecast, AirPlay) through
+  Music Assistant; set its URL and a token in the speaker picker
+- Back/forward also with ⌘[ ⌘] and the mouse's side buttons
 - Shuffle: "Zufällig" next to "Alles abspielen", and a toggle in the player bar
   that reshuffles what is left of the queue (off restores the list's order)
 - Cover art, loaded lazily and cached as GPU textures
@@ -56,6 +63,15 @@ macOS app bundle (double-clickable):
 
 ```bash
 ./scripts/make-app.sh            # -> /Applications/klang.app
+```
+
+It carries the app icon (`scripts/make-icon.py` draws it into
+`assets/icon/`). A local `post-commit` hook can rebuild the bundle after every
+commit:
+
+```bash
+printf '#!/bin/sh\n(nohup ./scripts/make-app.sh >/tmp/klang-make-app.log 2>&1 &)\n' > .git/hooks/post-commit
+chmod +x .git/hooks/post-commit
 ```
 
 The bundle is unsigned; `xattr -cr /Applications/klang.app` if Gatekeeper

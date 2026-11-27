@@ -26,6 +26,10 @@ pub struct Settings {
     /// Optional HTTP Basic pair for the same gate.
     pub basic_user: String,
     pub basic_password: String,
+    /// Music Assistant, for playing on speakers (Alexa, Sonos, …): its URL
+    /// and a long-lived token.
+    pub speakers_url: String,
+    pub speakers_token: String,
 }
 
 /// One header sent to the gate on every request.
@@ -390,8 +394,30 @@ impl Client {
         )
     }
 
-    pub fn stream(&self, song_id: &str) -> Result<Vec<u8>, String> {
-        self.binary("stream", &[("id", song_id.to_string())])
+    /// Download a song into `into` chunk by chunk, so it can play while the
+    /// rest is still on its way.
+    pub fn stream_into(&self, song_id: &str, into: &crate::player::Download) {
+        use std::io::Read;
+        let result = (|| {
+            let url = self.url("stream", &[("id", song_id.to_string())]);
+            let response = self.gate(self.http.get(url)).send().map_err(|error| format!("stream: {error}"))?;
+            if !response.status().is_success() {
+                return Err(format!("stream: HTTP {}", response.status()));
+            }
+            if let Some(total) = response.content_length() {
+                into.set_total(total);
+            }
+            let mut response = response;
+            let mut chunk = vec![0u8; 64 * 1024];
+            loop {
+                let count = response.read(&mut chunk).map_err(|error| format!("stream: {error}"))?;
+                if count == 0 {
+                    return Ok(());
+                }
+                into.push(&chunk[..count]);
+            }
+        })();
+        into.finish(result.err());
     }
 
     /// A picture of the artist. Navidrome's own agents first (getArtistInfo2),
@@ -481,6 +507,27 @@ impl Client {
             return Err(format!("HTTP {}", response.status()));
         }
         response.bytes().map(|bytes| bytes.to_vec()).map_err(|error| error.to_string())
+    }
+
+    /// The full Subsonic URL of `endpoint` with auth and `extra` parameters.
+    fn url(&self, endpoint: &str, extra: &[(&str, String)]) -> String {
+        let salt = format!("{:x}", std::process::id());
+        let token = format!("{:x}", md5::compute(format!("{}{}", self.settings.password, salt)));
+        let mut url = format!(
+            "{}/rest/{}.view?u={}&t={}&s={}&v=1.16.1&c=klang",
+            self.settings.base.trim_end_matches('/'),
+            endpoint,
+            urlencode(&self.settings.user),
+            token,
+            salt
+        );
+        for (key, value) in extra {
+            url.push('&');
+            url.push_str(key);
+            url.push('=');
+            url.push_str(&urlencode(value));
+        }
+        url
     }
 
     fn binary(&self, endpoint: &str, extra: &[(&str, String)]) -> Result<Vec<u8>, String> {
@@ -665,6 +712,43 @@ mod live_tests {
         client.set_starred(&song.id, before).unwrap();
         assert_eq!(hearted, !before);
         eprintln!("server {version}, {} albums seen, heart round trip ok on {:?}", albums.len(), song.title);
+        // Streaming: playable long before the file is complete.
+        {
+            use rodio::Source;
+            let download = crate::player::Download::new();
+            let started = std::time::Instant::now();
+            let worker = {
+                let download = download.clone();
+                let client = Client::new(client.settings.clone()).unwrap();
+                let id = song.id.clone();
+                std::thread::spawn(move || client.stream_into(&id, &download))
+            };
+            let enough = loop {
+                let (have, total, done, _) = download.progress();
+                if let Some(total) = total {
+                    let wanted = total * 30 / song.duration.max(30);
+                    if have >= wanted || done {
+                        break (have, total, done);
+                    }
+                }
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            };
+            let at_enough = started.elapsed();
+            let total = download.progress().1;
+            let mut builder = rodio::Decoder::builder().with_data(crate::player::Track::new(download.clone())).with_seekable(true);
+            if let Some(total) = total {
+                builder = builder.with_byte_len(total);
+            }
+            let decoder = builder.build().unwrap();
+            let rate = decoder.sample_rate();
+            let samples = decoder.take(rate as usize).count();
+            let decoded = started.elapsed();
+            worker.join().unwrap();
+            eprintln!(
+                "stream: 30 s in after {at_enough:?} ({} of {} bytes, done={}), first second decoded after {decoded:?} ({samples} samples), whole file after {:?}",
+                enough.0, enough.1, enough.2, started.elapsed()
+            );
+        }
         // Top songs and a counted play.
         let artists = client.artists().unwrap();
         let busiest = artists.iter().max_by_key(|a| a.album_count).unwrap();

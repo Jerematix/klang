@@ -6,6 +6,7 @@
 
 mod api;
 mod player;
+mod speakers;
 
 #[cfg(test)]
 mod preview_tests;
@@ -16,7 +17,8 @@ use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::Arc;
 
 use api::{format_duration, Album, Artist, Client, Header, Playlist, SearchHit, Settings, Song};
-use player::Player;
+use player::{Download, Player};
+use speakers::{MusicAssistant, Speaker};
 
 // ---------------------------------------------------------------------------
 // Design tokens: one palette, one type scale, one spacing scale.
@@ -241,6 +243,10 @@ enum Icon {
     Heart,
     HeartOutline,
     Shuffle,
+    /// Lines with a note: the queue.
+    Queue,
+    /// A speaker with waves into a box: play on another device.
+    Cast,
     Back,
     Forward,
     Volume,
@@ -307,6 +313,34 @@ fn paint_icon(p: &egui::Painter, icon: Icon, center: egui::Pos2, size: f32, colo
                 p.add(egui::Shape::mesh(mesh));
             } else {
                 p.add(egui::Shape::closed_line(outline, egui::Stroke::new(0.085 * size, color)));
+            }
+        }
+        Icon::Queue => {
+            for dy in [-0.3, -0.08, 0.14] {
+                let (a, b) = (at(-0.4, dy), at(0.2, dy));
+                line(a, b, stroke);
+                cap(a, round);
+                cap(b, round);
+            }
+            let (a, b) = (at(-0.4, 0.36), at(-0.02, 0.36));
+            line(a, b, stroke);
+            cap(a, round);
+            cap(b, round);
+            p.circle_filled(at(0.26, 0.36), 0.1 * size, color);
+            line(at(0.35, 0.36), at(0.35, -0.02), egui::Stroke::new(0.07 * size, color));
+        }
+        Icon::Cast => {
+            // A screen outline with signal arcs from its lower left corner.
+            let s = egui::Stroke::new(0.08 * size, color);
+            p.add(egui::Shape::line(vec![at(-0.42, -0.1), at(-0.42, -0.34), at(0.42, -0.34), at(0.42, 0.34), at(0.06, 0.34)], s));
+            for radius in [0.14, 0.28, 0.42] {
+                let points = (0..=10)
+                    .map(|step| {
+                        let angle = egui::lerp(-std::f32::consts::FRAC_PI_2..=0.0, step as f32 / 10.0);
+                        at(-0.42 + radius * angle.cos(), 0.36 + radius * angle.sin())
+                    })
+                    .collect();
+                p.add(egui::Shape::line(points, s));
             }
         }
         Icon::Shuffle => {
@@ -629,8 +663,10 @@ fn human_error(raw: &str) -> &'static str {
 /// Songs under "Beliebt" on an artist page.
 const TOP_SONGS: usize = 5;
 
-/// How many downloaded song files stay in memory.
+/// How many song downloads stay in memory.
 const STREAM_CACHE: usize = 4;
+/// Seconds of a song that have to be in before it starts.
+const HEAD_START: u64 = 30;
 
 /// Texture keys for pictures that come from a catalogue instead of the server.
 const CATALOGUE: &str = "cat:";
@@ -730,6 +766,45 @@ fn icon_button_if(ui: &mut egui::Ui, icon: Icon, tooltip: &str, enabled: bool) -
     paint_icon(ui.painter(), icon, rect.center(), ICON, color);
     focus_ring(ui, rect, RADIUS_M, &response);
     response.on_hover_text(tooltip)
+}
+
+/// Back or forward: a round button with its own surface, so it reads as a
+/// button even at rest; grey and inert when there is nowhere to go.
+fn history_button(ui: &mut egui::Ui, icon: Icon, tooltip: &str, enabled: bool) -> egui::Response {
+    let sense = if enabled { egui::Sense::click() } else { egui::Sense::hover() };
+    let (rect, response) = ui.allocate_exact_size(egui::vec2(CONTROL, CONTROL), sense);
+    let hovered = enabled && response.hovered();
+    let p = ui.painter();
+    if enabled {
+        p.circle_filled(rect.center(), CONTROL / 2.0 - 2.0, if hovered { SURFACE } else { ELEVATED });
+    }
+    let color = match (enabled, hovered) {
+        (false, _) => SURFACE,
+        (_, true) => TEXT,
+        _ => TEXT_WEAK,
+    };
+    paint_icon(p, icon, rect.center(), ICON, color);
+    focus_ring(ui, rect, PILL, &response);
+    response.on_hover_text(tooltip)
+}
+
+/// One choice in the speaker picker: name, kind, a mark on the active one.
+fn speaker_row(ui: &mut egui::Ui, name: &str, kind: &str, active: bool) -> egui::Response {
+    let (rect, response) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 44.0), egui::Sense::click());
+    let p = ui.painter();
+    if response.hovered() {
+        p.rect_filled(rect, RADIUS_M, hover_fill());
+    }
+    let color = if active { ACCENT } else { TEXT };
+    paint_icon(p, Icon::Cast, rect.left_center() + egui::vec2(SPACE_M + ICON / 2.0, 0.0), ICON, color);
+    let left = rect.left() + SPACE_M * 2.0 + ICON;
+    let title = text_line(ui, name, rect.right() - left - SPACE_M, strong(TEXT_BODY - 0.5), color, egui::Align::Min);
+    let second = text_line(ui, kind, rect.right() - left - SPACE_M, font(TEXT_SMALL), TEXT_WEAK, egui::Align::Min);
+    let top = rect.center().y - (title.size().y + second.size().y) / 2.0;
+    let height = title.size().y;
+    p.galley(egui::pos2(left, top), title, color);
+    p.galley(egui::pos2(left, top + height), second, TEXT_WEAK);
+    response
 }
 
 /// A small text action, e.g. "+ Header hinzufügen".
@@ -932,6 +1007,7 @@ enum View {
     Playlists,
     Search,
     Favorites,
+    Queue,
     ArtistAlbums { id: String, name: String },
     Album { id: String },
     Playlist { id: String, name: String },
@@ -947,6 +1023,10 @@ enum Msg {
     ArtistTop(String, Vec<Song>),
     /// A request whose answer needs nothing done, e.g. a scrobble.
     Done,
+    /// Music Assistant's speakers, or why they could not be listed.
+    Speakers(Result<Vec<Speaker>, String>),
+    /// The queue went to this speaker, or did not.
+    Cast(Result<String, String>),
     AlbumTracks(Box<Album>, Vec<Song>),
     Playlists(Vec<Playlist>),
     PlaylistTracks(Vec<Song>),
@@ -961,9 +1041,6 @@ enum Msg {
     Cover(String, Vec<u8>),
     /// A cover could not be fetched; its tile keeps the placeholder, no error shown.
     CoverFailed(String),
-    /// A song's file arrived, asked for to play or to have it ready.
-    Stream(String, Vec<u8>),
-    StreamFailed(String, String),
     Error(String),
 }
 
@@ -1021,6 +1098,9 @@ enum RowAction {
     None,
     Play,
     Heart,
+    PlayNext,
+    Enqueue,
+    Remove,
 }
 
 /// What a click on a grid tile asked for.
@@ -1211,10 +1291,15 @@ struct App {
     search: String,
     search_hit: SearchHit,
     now_playing: Option<Song>,
-    /// Downloaded song files, oldest first, at most `STREAM_CACHE`.
-    streams: Vec<(String, Arc<Vec<u8>>)>,
-    /// Songs whose file is being downloaded right now.
-    fetching: HashSet<String>,
+    /// Song downloads, running or done, oldest first, at most `STREAM_CACHE`.
+    streams: Vec<(String, Arc<Download>)>,
+    /// The speaker picker is open; the speakers it found; where music plays now.
+    speakers_open: bool,
+    speakers: Option<Result<Vec<Speaker>, String>>,
+    casting: Option<String>,
+    /// A short confirmation in the top bar, e.g. "Als Nächstes: …", and when it appeared.
+    notice: Option<String>,
+    notice_at: Option<f64>,
     /// When the search text last changed, while a search for it is still due.
     typed_at: Option<f64>,
     /// The song the server was told is playing, and the one counted as heard.
@@ -1291,7 +1376,11 @@ impl App {
             now_playing: None,
             queue: Vec::new(),
             streams: Vec::new(),
-            fetching: HashSet::new(),
+            speakers_open: false,
+            speakers: None,
+            casting: None,
+            notice: None,
+            notice_at: None,
             typed_at: None,
             announced: None,
             scrobbled: None,
@@ -1324,11 +1413,15 @@ impl App {
         app
     }
 
-    fn connect(&mut self, ctx: &egui::Context) {
+    fn save_settings(&self) {
         let _ = std::fs::create_dir_all(settings_path().parent().unwrap_or(PathBuf::from(".").as_path()));
         if let Ok(raw) = serde_json::to_string_pretty(&self.settings) {
             let _ = std::fs::write(settings_path(), raw);
         }
+    }
+
+    fn connect(&mut self, ctx: &egui::Context) {
+        self.save_settings();
         match Client::new(self.settings.clone()) {
             Ok(client) => {
                 self.client = Some(Arc::new(client));
@@ -1571,6 +1664,96 @@ impl App {
         }
     }
 
+    /// Put `song` right after the one playing; with nothing playing, play it.
+    fn play_next(&mut self, ctx: &egui::Context, song: &Song) {
+        match self.queue_position() {
+            Some(position) => {
+                self.queue.insert(position + 1, song.clone());
+                self.queue_source.push(song.clone());
+                self.notice = Some(format!("Als Nächstes: {}", song.title));
+            }
+            None => self.play_from(ctx, std::slice::from_ref(song), 0),
+        }
+    }
+
+    /// Add `song` to the end of the queue; with nothing playing, play it.
+    fn enqueue(&mut self, ctx: &egui::Context, song: &Song) {
+        if self.queue_position().is_some() {
+            self.queue.push(song.clone());
+            self.queue_source.push(song.clone());
+            self.notice = Some(format!("In der Warteschlange: {}", song.title));
+        } else {
+            self.play_from(ctx, std::slice::from_ref(song), 0);
+        }
+    }
+
+    /// The queue: what plays now, then everything after it, each row a jump.
+    fn queue_view(&mut self, ctx: &egui::Context, ui: &mut egui::Ui) {
+        let upcoming: Vec<Song> = match self.queue_position() {
+            Some(position) => self.queue[position + 1..].to_vec(),
+            None => Vec::new(),
+        };
+        view_heading(ui, "Warteschlange", (!upcoming.is_empty()).then(|| upcoming.len().to_string()));
+        let Some(now) = self.now_playing.clone() else {
+            empty_state(
+                ui,
+                Icon::Queue,
+                "Nichts in der Warteschlange",
+                "Spiel ein Album oder eine Playlist, oder wähle per Rechtsklick „Als Nächstes spielen“.",
+            );
+            return;
+        };
+        let cells = cells(ui.available_width(), Columns::BOTH);
+        section_heading(ui, "Läuft gerade");
+        song_header(ui, &cells);
+        ui.spacing_mut().item_spacing.y = 0.0;
+        if let RowAction::Heart = self.song_row(ui, &now, &cells, true) {
+            self.toggle_heart(ctx, &now.id);
+        }
+        ui.add_space(SPACE_XL);
+        ui.horizontal(|ui| {
+            section_heading(ui, "Als Nächstes");
+            if self.shuffle {
+                ui.add(egui::Label::new(egui::RichText::new("· zufällig").size(TEXT_SMALL).color(ACCENT)));
+            }
+            if !upcoming.is_empty() {
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if quiet_link(ui, "Leeren").clicked() {
+                        if let Some(position) = self.queue_position() {
+                            self.queue.truncate(position + 1);
+                        }
+                    }
+                });
+            }
+        });
+        if upcoming.is_empty() {
+            ui.add(egui::Label::new(
+                egui::RichText::new("Danach ist Schluss. Rechtsklick auf einen Titel: „Zur Warteschlange hinzufügen“.")
+                    .color(TEXT_WEAK),
+            ));
+            return;
+        }
+        ui.spacing_mut().item_spacing.y = 0.0;
+        for (offset, song) in upcoming.iter().enumerate() {
+            match self.song_row(ui, song, &cells, true) {
+                RowAction::Play => self.play(ctx, song),
+                RowAction::Heart => self.toggle_heart(ctx, &song.id),
+                RowAction::Remove => {
+                    if let Some(position) = self.queue_position() {
+                        self.queue.remove(position + 1 + offset);
+                    }
+                }
+                RowAction::PlayNext => {
+                    if let Some(position) = self.queue_position() {
+                        let moved = self.queue.remove(position + 1 + offset);
+                        self.queue.insert(position + 1, moved);
+                    }
+                }
+                RowAction::Enqueue | RowAction::None => {}
+            }
+        }
+    }
+
     /// "Zufällig": shuffle on, start anywhere in `songs`.
     fn shuffle_play(&mut self, ctx: &egui::Context, songs: &[Song]) {
         if songs.is_empty() {
@@ -1640,40 +1823,85 @@ impl App {
         }
     }
 
-    /// Start `song`: at once when it was loaded ahead, else as soon as its
-    /// download (already running or started now) arrives.
+    /// Start `song` as soon as its first half minute is in: from the
+    /// download already running for it, or one started now.
     fn play(&mut self, ctx: &egui::Context, song: &Song) {
         self.now_playing = Some(song.clone());
         // Every start is a new play to count, a replay of the same song too.
         self.announced = None;
         self.scrobbled = None;
-        if let Some(bytes) = self.cached_stream(&song.id) {
-            self.player.play(bytes.to_vec());
-            self.stream_pending = false;
-            return;
-        }
-        self.stream_pending = true;
         self.prefetch(ctx, song);
+        self.stream_pending = true;
+        self.start_when_ready();
     }
 
-    /// The downloaded file of a song, if it is in the small cache.
-    fn cached_stream(&self, song_id: &str) -> Option<Arc<Vec<u8>>> {
+    /// The download of a song, if one is running or done.
+    fn download_of(&self, song_id: &str) -> Option<Arc<Download>> {
         self.streams
             .iter()
             .find(|(id, _)| id == song_id)
-            .map(|(_, bytes)| bytes.clone())
+            .map(|(_, download)| download.clone())
     }
 
-    /// Load a song's file ahead of time; a no-op when cached or under way.
+    /// Start downloading a song; a no-op when it is already loading or loaded.
     fn prefetch(&mut self, ctx: &egui::Context, song: &Song) {
-        if self.cached_stream(&song.id).is_some() || !self.fetching.insert(song.id.clone()) {
+        if self.download_of(&song.id).is_some() {
             return;
         }
+        let Some(client) = self.client.clone() else {
+            return;
+        };
+        let download = Download::new();
+        self.streams.push((song.id.clone(), download.clone()));
+        // Keep a few; never drop the one playing.
+        while self.streams.len() > STREAM_CACHE {
+            let playing = self.now_playing.as_ref().map(|now| now.id.clone());
+            match self.streams.iter().position(|(id, _)| Some(id) != playing.as_ref()) {
+                Some(index) => {
+                    self.streams.remove(index);
+                }
+                None => break,
+            }
+        }
         let id = song.id.clone();
-        self.spawn(ctx, move |client| match client.stream(&id) {
-            Ok(bytes) => Msg::Stream(id, bytes),
-            Err(error) => Msg::StreamFailed(id, error),
+        let ctx = ctx.clone();
+        std::thread::spawn(move || {
+            client.stream_into(&id, &download);
+            ctx.request_repaint();
         });
+    }
+
+    /// The pending song starts once 30 seconds of it have arrived (judged by
+    /// its length and file size), or the whole file, whichever comes first.
+    fn start_when_ready(&mut self) {
+        if !self.stream_pending {
+            return;
+        }
+        let Some(song) = self.now_playing.clone() else {
+            self.stream_pending = false;
+            return;
+        };
+        let Some(download) = self.download_of(&song.id) else {
+            return;
+        };
+        let (have, total, done, error) = download.progress();
+        if let Some(error) = error {
+            self.status = Some(error);
+            self.streams.retain(|(id, _)| *id != song.id);
+            if !self.player.state().active {
+                self.now_playing = None;
+            }
+            self.stream_pending = false;
+            return;
+        }
+        let enough = match (total, song.duration) {
+            (Some(total), duration) if duration > 0 => total * HEAD_START.min(duration) / duration,
+            _ => 512 * 1024,
+        };
+        if done || have >= enough {
+            self.player.play(download);
+            self.stream_pending = false;
+        }
     }
 
     fn ensure_cover(&mut self, ctx: &egui::Context, cover_id: &str) {
@@ -1715,6 +1943,7 @@ impl App {
             View::Playlists => "playlists".to_owned(),
             View::Search => "search".to_owned(),
             View::Favorites => "favorites".to_owned(),
+            View::Queue => "queue".to_owned(),
             View::ArtistAlbums { id, .. } => format!("artist/{id}"),
             View::Album { id } => format!("album/{id}"),
             View::Playlist { id, .. } => format!("playlist/{id}"),
@@ -1736,6 +1965,12 @@ impl App {
                     self.ready.albums = true;
                 }
                 Msg::Done => {}
+                Msg::Speakers(found) => self.speakers = Some(found),
+                Msg::Cast(Ok(name)) => {
+                    self.casting = Some(name.clone());
+                    self.notice = Some(format!("Spielt auf {name}"));
+                }
+                Msg::Cast(Err(error)) => self.status = Some(error),
                 Msg::ArtistTop(name, songs) => {
                     // Only for the artist still on screen.
                     if matches!(&self.view, View::ArtistAlbums { name: shown, .. } if *shown == name) {
@@ -1836,34 +2071,6 @@ impl App {
                     // Leave it pending so the tile is not requested again every frame,
                     // and remember it as failed so it stops pulsing.
                     self.failed_covers.insert(id);
-                }
-                Msg::Stream(id, bytes) => {
-                    self.fetching.remove(&id);
-                    let bytes = Arc::new(bytes);
-                    // A few files are kept: the next track, the first of an
-                    // opened album, the one playing.
-                    self.streams.retain(|(cached, _)| *cached != id);
-                    self.streams.push((id.clone(), bytes.clone()));
-                    if self.streams.len() > STREAM_CACHE {
-                        self.streams.remove(0);
-                    }
-                    let wanted = self.now_playing.as_ref().is_some_and(|now| now.id == id);
-                    if self.stream_pending && wanted {
-                        self.player.play(bytes.to_vec());
-                        self.stream_pending = false;
-                    }
-                }
-                Msg::StreamFailed(id, error) => {
-                    self.fetching.remove(&id);
-                    // Only a failure of the song asked for is worth saying.
-                    let wanted = self.now_playing.as_ref().is_some_and(|now| now.id == id);
-                    if self.stream_pending && wanted {
-                        self.status = Some(error);
-                        if !self.player.state().active {
-                            self.now_playing = None;
-                        }
-                        self.stream_pending = false;
-                    }
                 }
                 Msg::Error(error) => {
                     self.status = Some(error);
@@ -2132,10 +2339,10 @@ impl App {
                 // History and search on the left; server, status and reload on the right.
                 ui.horizontal_centered(|ui| {
                     ui.spacing_mut().item_spacing.x = SPACE_XS;
-                    if icon_button_if(ui, Icon::Back, "Zurück", !self.back.is_empty()).clicked() {
+                    if history_button(ui, Icon::Back, "Zurück  (⌘[)", !self.back.is_empty()).clicked() {
                         self.travel(ctx, -1);
                     }
-                    if icon_button_if(ui, Icon::Forward, "Vor", !self.forward.is_empty()).clicked() {
+                    if history_button(ui, Icon::Forward, "Vor  (⌘])", !self.forward.is_empty()).clicked() {
                         self.travel(ctx, 1);
                     }
                     ui.add_space(SPACE_S);
@@ -2188,8 +2395,29 @@ impl App {
         }
     }
 
-    fn status_ui(&self, ui: &mut egui::Ui) {
+    fn status_ui(&mut self, ui: &mut egui::Ui) {
         ui.spacing_mut().item_spacing.x = SPACE_M;
+        // A confirmation shows for three seconds, then the status comes back.
+        if self.notice.is_some() {
+            let now = ui.input(|i| i.time);
+            let since = *self.notice_at.get_or_insert(now);
+            if now - since > 3.0 {
+                self.notice = None;
+                self.notice_at = None;
+            } else if let Some(text) = &self.notice {
+                egui::Frame {
+                    fill: accent_tint(0.16),
+                    corner_radius: PILL,
+                    inner_margin: egui::Margin::symmetric(12, 5),
+                    ..Default::default()
+                }
+                .show(ui, |ui| {
+                    ui.add(egui::Label::new(egui::RichText::new(text.clone()).size(TEXT_SMALL).color(TEXT)))
+                });
+                ui.ctx().request_repaint_after(std::time::Duration::from_millis(250));
+                return;
+            }
+        }
         if self.loading > 0 {
             ui.add(egui::Spinner::new().size(ICON).color(ACCENT));
         }
@@ -2262,8 +2490,153 @@ impl App {
                 let mut bar = Bar::new(ui, ui.available_height(), center);
                 self.now_playing_ui(ctx, &mut bar.left);
                 self.transport_ui(ctx, &mut bar.middle);
-                self.volume_ui(&mut bar.right);
+                self.extras_ui(ctx, &mut bar.right);
             });
+    }
+
+    /// Right end of the player bar: volume, then queue and speakers.
+    fn extras_ui(&mut self, ctx: &egui::Context, ui: &mut egui::Ui) {
+        self.volume_ui(ui);
+        ui.add_space(SPACE_S);
+        let cast = icon_button(ui, Icon::Cast, "Auf Lautsprecher abspielen (Alexa, …)");
+        if self.casting.is_some() {
+            ui.painter().circle_filled(cast.rect.center_bottom() + egui::vec2(0.0, 1.0), 2.0, ACCENT);
+        }
+        if cast.clicked() {
+            self.speakers_open = !self.speakers_open;
+            if self.speakers_open {
+                self.load_speakers();
+            }
+        }
+        if self.speakers_open {
+            self.speaker_picker(ctx, cast.rect);
+        }
+        let open = matches!(self.view, View::Queue);
+        let response = icon_button(ui, Icon::Queue, "Warteschlange");
+        if open {
+            ui.painter().circle_filled(response.rect.center_bottom() + egui::vec2(0.0, 1.0), 2.0, ACCENT);
+        }
+        if response.clicked() {
+            if open {
+                self.travel(ctx, -1);
+            } else {
+                self.navigate(ctx, View::Queue);
+            }
+        }
+    }
+
+    /// Ask Music Assistant for its speakers, when it is set up.
+    fn load_speakers(&mut self) {
+        if self.settings.speakers_url.trim().is_empty() || self.settings.speakers_token.trim().is_empty() {
+            self.speakers = None;
+            return;
+        }
+        let assistant = MusicAssistant::new(&self.settings.speakers_url, &self.settings.speakers_token);
+        let tx = self.tx.clone();
+        std::thread::spawn(move || {
+            let _ = tx.send(Msg::Speakers(assistant.speakers()));
+        });
+    }
+
+    /// Send the queue from the current song on to `speaker`; this Mac goes quiet.
+    fn cast_to(&mut self, speaker: &Speaker) {
+        let ids: Vec<String> = match self.queue_position() {
+            Some(position) => self.queue[position..].iter().map(|song| song.id.clone()).collect(),
+            None => self.queue.iter().map(|song| song.id.clone()).collect(),
+        };
+        if ids.is_empty() {
+            self.notice = Some("Erst etwas abspielen, dann auf einen Lautsprecher schicken".into());
+            return;
+        }
+        if self.playback.playing {
+            self.player.toggle();
+        }
+        let assistant = MusicAssistant::new(&self.settings.speakers_url, &self.settings.speakers_token);
+        let (tx, speaker) = (self.tx.clone(), speaker.clone());
+        std::thread::spawn(move || {
+            let sent = assistant.play(&speaker.id, &ids).map(|_| speaker.name.clone());
+            let _ = tx.send(Msg::Cast(sent));
+        });
+        self.speakers_open = false;
+    }
+
+    /// The popup above the speaker button: set Music Assistant up, or pick a speaker.
+    fn speaker_picker(&mut self, ctx: &egui::Context, anchor: egui::Rect) {
+        let mut close = false;
+        egui::Area::new(egui::Id::new("speakers"))
+            .order(egui::Order::Foreground)
+            .pivot(egui::Align2::RIGHT_BOTTOM)
+            .fixed_pos(anchor.right_top() - egui::vec2(0.0, SPACE_S))
+            .show(ctx, |ui| {
+                egui::Frame {
+                    fill: ELEVATED,
+                    stroke: stroke(1.0, border()),
+                    corner_radius: RADIUS_XL,
+                    inner_margin: egui::Margin::same(16),
+                    shadow: egui::Shadow {
+                        offset: [0, 12],
+                        blur: 32,
+                        spread: 0,
+                        color: egui::Color32::from_black_alpha(120),
+                    },
+                    ..Default::default()
+                }
+                .show(ui, |ui| {
+                    ui.set_width(300.0);
+                    ui.spacing_mut().item_spacing.y = 6.0;
+                    ui.add(egui::Label::new(egui::RichText::new("Abspielen auf").font(strong(TEXT_TITLE)).color(TEXT)));
+                    // This Mac is always a choice: it takes the music back.
+                    let here = self.casting.is_none();
+                    if speaker_row(ui, "Dieser Mac", "klang", here).clicked() {
+                        self.casting = None;
+                        close = true;
+                    }
+                    match self.speakers.clone() {
+                        None if self.settings.speakers_token.trim().is_empty() => {
+                            ui.add_space(SPACE_S);
+                            ui.add(egui::Label::new(
+                                egui::RichText::new(
+                                    "Lautsprecher wie Alexa kommen über Music Assistant. Adresse und Token (Music Assistant → Einstellungen → Profil → Tokens):",
+                                )
+                                .size(TEXT_SMALL)
+                                .color(TEXT_WEAK),
+                            ).wrap());
+                            login_field(ui, "Music Assistant", &mut self.settings.speakers_url, false, "https://music-assistant.…");
+                            login_field(ui, "Token", &mut self.settings.speakers_token, true, "");
+                            if accent_button(ui, None, "Verbinden", ui.available_width()).clicked() {
+                                self.save_settings();
+                                self.load_speakers();
+                            }
+                        }
+                        None => {
+                            ui.add(egui::Spinner::new().size(ICON).color(ACCENT));
+                        }
+                        Some(Err(error)) => {
+                            ui.add(egui::Label::new(egui::RichText::new(error).size(TEXT_SMALL).color(DANGER)).wrap());
+                            if quiet_link(ui, "Zugang ändern").clicked() {
+                                self.settings.speakers_token.clear();
+                                self.speakers = None;
+                            }
+                        }
+                        Some(Ok(found)) if found.is_empty() => {
+                            ui.add(egui::Label::new(
+                                egui::RichText::new("Music Assistant kennt noch keine Lautsprecher.").size(TEXT_SMALL).color(TEXT_WEAK),
+                            ));
+                        }
+                        Some(Ok(found)) => {
+                            for speaker in &found {
+                                let active = self.casting.as_deref() == Some(speaker.name.as_str());
+                                if speaker_row(ui, &speaker.name, &speaker.kind, active).clicked() {
+                                    self.cast_to(speaker);
+                                }
+                            }
+                        }
+                    }
+                });
+            });
+        if close || ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+            self.speakers_open = false;
+        }
     }
 
     /// Speaker (click to mute) and a slider, at the right end of the player bar.
@@ -2498,6 +2871,7 @@ impl App {
                 self.playlist_grid(ctx, ui);
             }
             View::Search => self.search_view(ctx, ui),
+            View::Queue => self.queue_view(ctx, ui),
             View::Favorites => {
                 let count = self.ready.songs.then(|| self.songs.len().to_string());
                 view_heading(ui, "Lieblingssongs", count);
@@ -2943,8 +3317,11 @@ impl App {
         song_header(ui, &cells);
         ui.spacing_mut().item_spacing.y = 0.0;
         for (index, song) in songs.iter().enumerate() {
-            match self.song_row(ui, song, &cells) {
+            match self.song_row(ui, song, &cells, false) {
                 RowAction::Heart => self.toggle_heart(ctx, &song.id),
+                RowAction::PlayNext => self.play_next(ctx, song),
+                RowAction::Enqueue => self.enqueue(ctx, song),
+                RowAction::Remove => {}
                 RowAction::Play => {
                     let current = self.now_playing.as_ref().is_some_and(|now| now.id == song.id);
                     if current && self.playback.active {
@@ -2958,8 +3335,9 @@ impl App {
         }
     }
 
-    /// One track: a click plays it, a click on its heart hearts it.
-    fn song_row(&self, ui: &mut egui::Ui, song: &Song, cells: &Cells) -> RowAction {
+    /// One track: a click plays it, a click on its heart hearts it, a right
+    /// click offers the queue (`queued`: the row is in the queue view itself).
+    fn song_row(&self, ui: &mut egui::Ui, song: &Song, cells: &Cells, queued: bool) -> RowAction {
         let (rect, response) = ui.allocate_exact_size(
             egui::vec2(ui.available_width(), ROW_HEIGHT),
             egui::Sense::click(),
@@ -3026,7 +3404,31 @@ impl App {
             };
             paint_icon(ui.painter(), icon, heart_rect.center(), 16.0, color);
         }
-        if heart.clicked() {
+        let mut menu = RowAction::None;
+        response.context_menu(|ui| {
+            ui.set_min_width(200.0);
+            if ui.button("Als Nächstes spielen").clicked() {
+                menu = RowAction::PlayNext;
+                ui.close();
+            }
+            if !queued && ui.button("Zur Warteschlange hinzufügen").clicked() {
+                menu = RowAction::Enqueue;
+                ui.close();
+            }
+            if queued && ui.button("Aus der Warteschlange entfernen").clicked() {
+                menu = RowAction::Remove;
+                ui.close();
+            }
+            ui.separator();
+            let hearted = self.hearts.contains(&song.id);
+            if ui.button(if hearted { "Herz entfernen" } else { "Herz geben" }).clicked() {
+                menu = RowAction::Heart;
+                ui.close();
+            }
+        });
+        if menu != RowAction::None {
+            menu
+        } else if heart.clicked() {
             RowAction::Heart
         } else if response.clicked() {
             RowAction::Play
@@ -3171,6 +3573,25 @@ impl App {
 impl eframe::App for App {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.pump(ctx);
+        // History by keyboard (⌘[ ⌘] or ⌘← ⌘→) and by the mouse's side buttons.
+        let (back, forward) = ctx.input(|i| {
+            let command = i.modifiers.command;
+            let side = |button| i.pointer.button_pressed(button);
+            (
+                (command && (i.key_pressed(egui::Key::OpenBracket) || i.key_pressed(egui::Key::ArrowLeft)))
+                    || side(egui::PointerButton::Extra1),
+                (command && (i.key_pressed(egui::Key::CloseBracket) || i.key_pressed(egui::Key::ArrowRight)))
+                    || side(egui::PointerButton::Extra2),
+            )
+        });
+        // ⌘← in the search field moves the cursor, it does not go back.
+        let typing = ctx.memory(|m| m.focused().is_some());
+        let (back, forward) = (back && !typing, forward && !typing);
+        if back {
+            self.travel(ctx, -1);
+        } else if forward {
+            self.travel(ctx, 1);
+        }
         // A pause of a third of a second after typing starts the search.
         if let Some(typed) = self.typed_at {
             let now = ctx.input(|i| i.time);
@@ -3182,6 +3603,11 @@ impl eframe::App for App {
             } else {
                 ctx.request_repaint_after(std::time::Duration::from_secs_f64(0.3 - (now - typed)));
             }
+        }
+        // A song waiting for its first half minute starts as soon as it is in.
+        if self.stream_pending {
+            self.start_when_ready();
+            ctx.request_repaint_after(std::time::Duration::from_millis(100));
         }
         let before = self.playback;
         self.playback = Playback::of(&self.player, self.stream_pending);
@@ -3230,12 +3656,28 @@ impl eframe::App for App {
     }
 }
 
+/// The app icon for the window and the Dock when klang runs outside its bundle.
+fn window_icon() -> egui::IconData {
+    let decoded = image::load_from_memory(include_bytes!("../assets/icon/klang-256.png"))
+        .map(|image| image.to_rgba8())
+        .ok();
+    match decoded {
+        Some(rgba) => egui::IconData {
+            width: rgba.width(),
+            height: rgba.height(),
+            rgba: rgba.into_raw(),
+        },
+        None => egui::IconData::default(),
+    }
+}
+
 fn main() -> eframe::Result<()> {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_inner_size([1180.0, 760.0])
             .with_min_inner_size([820.0, 560.0])
-            .with_title("klang"),
+            .with_title("klang")
+            .with_icon(window_icon()),
         ..Default::default()
     };
     eframe::run_native(
