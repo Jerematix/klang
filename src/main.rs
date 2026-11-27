@@ -23,19 +23,19 @@ use player::Player;
 // ---------------------------------------------------------------------------
 
 /// The one accent: wordmark, play buttons, the playing track.
-const ACCENT: egui::Color32 = egui::Color32::from_rgb(96, 200, 255);
+const ACCENT: egui::Color32 = egui::Color32::from_rgb(255, 140, 90);
 /// Content area and the toolbar above it.
-const BG: egui::Color32 = egui::Color32::from_rgb(18, 19, 22);
+const BG: egui::Color32 = egui::Color32::from_rgb(24, 23, 28);
 /// Sidebar and player bar.
-const PANEL: egui::Color32 = egui::Color32::from_rgb(11, 12, 14);
+const PANEL: egui::Color32 = egui::Color32::from_rgb(12, 11, 14);
 /// Raised surfaces: tiles, selected navigation, text fields at rest.
-const ELEVATED: egui::Color32 = egui::Color32::from_rgb(28, 30, 35);
+const ELEVATED: egui::Color32 = egui::Color32::from_rgb(33, 31, 37);
 /// One step up: hovered and focused controls.
-const SURFACE: egui::Color32 = egui::Color32::from_rgb(42, 45, 51);
+const SURFACE: egui::Color32 = egui::Color32::from_rgb(46, 43, 50);
 /// Primary text.
-const TEXT: egui::Color32 = egui::Color32::from_rgb(242, 243, 245);
+const TEXT: egui::Color32 = egui::Color32::from_rgb(245, 242, 240);
 /// Secondary text: artists, durations, section labels.
-const TEXT_WEAK: egui::Color32 = egui::Color32::from_rgb(150, 155, 164);
+const TEXT_WEAK: egui::Color32 = egui::Color32::from_rgb(168, 163, 170);
 /// Text and icons drawn on the accent.
 const ON_ACCENT: egui::Color32 = PANEL;
 /// Failed requests.
@@ -46,7 +46,7 @@ const TEXT_CAPTION: f32 = 11.0;
 const TEXT_SMALL: f32 = 12.5;
 const TEXT_BODY: f32 = 14.0;
 const TEXT_TITLE: f32 = 16.0;
-const TEXT_HEADING: f32 = 24.0;
+const TEXT_HEADING: f32 = 26.0;
 const TEXT_DISPLAY: f32 = 32.0;
 
 /// Spacing scale in points.
@@ -72,14 +72,12 @@ const SEARCH_WIDTH: f32 = 320.0;
 const PLAY_BUTTON: f32 = 40.0;
 const COVER_THUMB: f32 = 56.0;
 const COVER_PLAY: f32 = 44.0;
-const HEADER_COVER: f32 = 168.0;
+const HEADER_COVER: f32 = 192.0;
 const HEADER_AVATAR: f32 = 104.0;
 const LOGIN_WIDTH: f32 = 384.0;
-const FIELD_WIDTH: f32 = 312.0;
 
-const RADIUS_S: egui::CornerRadius = egui::CornerRadius::same(4);
+const RADIUS_S: egui::CornerRadius = egui::CornerRadius::same(6);
 const RADIUS_M: egui::CornerRadius = egui::CornerRadius::same(8);
-const RADIUS_L: egui::CornerRadius = egui::CornerRadius::same(12);
 const RADIUS_XL: egui::CornerRadius = egui::CornerRadius::same(16);
 const PILL: egui::CornerRadius = egui::CornerRadius::same(20);
 
@@ -90,7 +88,7 @@ fn border() -> egui::Color32 {
 
 /// Hovered rows and navigation entries.
 fn hover_fill() -> egui::Color32 {
-    TEXT.gamma_multiply(0.14)
+    TEXT.gamma_multiply(0.06)
 }
 
 /// Placeholder art and muted numbers, one step quieter than `TEXT_WEAK`.
@@ -111,8 +109,52 @@ fn accent_pressed() -> egui::Color32 {
     ACCENT.lerp_to_gamma(PANEL, 0.2)
 }
 
+/// A stable colour for `seed`, so the same playlist or artist always wears the same one.
+fn hue_of(seed: &str) -> egui::Color32 {
+    let hash = seed
+        .bytes()
+        .fold(2166136261u32, |hash, byte| (hash ^ byte as u32).wrapping_mul(16777619));
+    egui::ecolor::Hsva::new((hash % 360) as f32 / 360.0, 0.5, 0.85, 1.0).into()
+}
+
 fn font(size: f32) -> egui::FontId {
     egui::FontId::proportional(size)
+}
+
+/// The semibold cut, for titles and the wordmark.
+fn strong(size: f32) -> egui::FontId {
+    egui::FontId::new(size, egui::FontFamily::Name(STRONG.into()))
+}
+
+const STRONG: &str = "strong";
+
+/// Inter regular and semibold (OFL, assets/fonts), with egui's fonts behind
+/// them for whatever Inter does not cover.
+fn install_fonts(ctx: &egui::Context) {
+    let mut fonts = egui::FontDefinitions::default();
+    let faces: [(&str, &'static [u8]); 4] = [
+        ("inter", include_bytes!("../assets/fonts/Inter-400.ttf")),
+        ("inter-ext", include_bytes!("../assets/fonts/Inter-400-ext.ttf")),
+        ("inter-strong", include_bytes!("../assets/fonts/Inter-600.ttf")),
+        ("inter-strong-ext", include_bytes!("../assets/fonts/Inter-600-ext.ttf")),
+    ];
+    for (name, bytes) in faces {
+        fonts
+            .font_data
+            .insert(name.to_owned(), Arc::new(egui::FontData::from_static(bytes)));
+    }
+    let fallback = fonts.families[&egui::FontFamily::Proportional].clone();
+    let family = |faces: [&str; 2]| {
+        faces.iter().map(|face| face.to_string()).chain(fallback.iter().cloned()).collect::<Vec<_>>()
+    };
+    fonts
+        .families
+        .insert(egui::FontFamily::Proportional, family(["inter", "inter-ext"]));
+    fonts.families.insert(
+        egui::FontFamily::Name(STRONG.into()),
+        family(["inter-strong", "inter-strong-ext"]),
+    );
+    ctx.set_fonts(fonts);
 }
 
 /// A line `width` points thick.
@@ -122,6 +164,7 @@ fn stroke(width: f32, color: egui::Color32) -> egui::Stroke {
 
 /// The app theme: the palette above, the type scale, compact controls.
 fn install_style(ctx: &egui::Context) {
+    install_fonts(ctx);
     let mut style = egui::Style::default();
     let visuals = &mut style.visuals;
     visuals.override_text_color = Some(TEXT);
@@ -185,7 +228,8 @@ enum Icon {
     Mark,
     Play,
     Pause,
-    Stop,
+    Previous,
+    Next,
     Reload,
     Search,
     Albums,
@@ -193,7 +237,7 @@ enum Icon {
     Playlists,
     Note,
     Clock,
-    /// Bars marking the track that is playing.
+    /// The mark again, marking the track that is playing.
     Playing,
 }
 
@@ -215,9 +259,10 @@ fn paint_icon(p: &egui::Painter, icon: Icon, center: egui::Pos2, size: f32, colo
     let stroke = egui::Stroke::new(0.1 * size, color);
     let round = stroke.width / 2.0;
     match icon {
-        Icon::Mark => {
-            for (dx, height) in [(-0.28, 0.45), (0.0, 0.9), (0.28, 0.65)] {
-                bar(at(dx, 0.0), 0.18, height, 0.09);
+        Icon::Mark | Icon::Playing => {
+            // A struck note: one sharp attack, then the ring decays.
+            for (dx, height) in [(-0.4, 0.42), (-0.2, 1.0), (0.0, 0.74), (0.2, 0.5), (0.4, 0.3)] {
+                bar(at(dx, 0.0), 0.12, height, 0.06);
             }
         }
         Icon::Play => solid(vec![at(-0.24, -0.36), at(-0.24, 0.36), at(0.4, 0.0)]),
@@ -226,7 +271,14 @@ fn paint_icon(p: &egui::Painter, icon: Icon, center: egui::Pos2, size: f32, colo
                 bar(at(dx, 0.0), 0.24, 0.7, 0.07);
             }
         }
-        Icon::Stop => bar(center, 0.6, 0.6, 0.1),
+        Icon::Previous => {
+            solid(vec![at(0.32, -0.32), at(0.32, 0.32), at(-0.18, 0.0)]);
+            bar(at(-0.27, 0.0), 0.12, 0.64, 0.05);
+        }
+        Icon::Next => {
+            solid(vec![at(-0.32, -0.32), at(-0.32, 0.32), at(0.18, 0.0)]);
+            bar(at(0.27, 0.0), 0.12, 0.64, 0.05);
+        }
         Icon::Reload => {
             // Clockwise arrow with its gap at the top right.
             let (radius, from, to) = (0.31, -0.25, 5.0);
@@ -300,12 +352,32 @@ fn paint_icon(p: &egui::Painter, icon: Icon, center: egui::Pos2, size: f32, colo
             line(center, at(0.0, -0.17), stroke);
             line(center, at(0.13, 0.05), stroke);
         }
-        Icon::Playing => {
-            for (dx, height) in [(-0.22, 0.4), (0.0, 0.8), (0.22, 0.58)] {
-                bar(at(dx, 0.0), 0.14, height, 0.07);
-            }
-        }
     }
+}
+
+fn logo_word(p: &egui::Painter, tile: f32) -> Arc<egui::Galley> {
+    p.layout_no_wrap("klang".to_owned(), strong(tile * 0.78), TEXT)
+}
+
+/// How wide `paint_logo` draws with a `tile` points square.
+fn logo_width(p: &egui::Painter, tile: f32) -> f32 {
+    tile * 1.4 + logo_word(p, tile).size().x
+}
+
+/// The klang logo: the mark on an accent tile, the wordmark beside it.
+fn paint_logo(p: &egui::Painter, left_center: egui::Pos2, tile: f32) {
+    let rect = egui::Rect::from_min_size(
+        left_center - egui::vec2(0.0, tile / 2.0),
+        egui::vec2(tile, tile),
+    );
+    p.rect_filled(rect, egui::CornerRadius::same((tile * 0.28) as u8), ACCENT);
+    paint_icon(p, Icon::Mark, rect.center(), tile * 0.62, ON_ACCENT);
+    let word = logo_word(p, tile);
+    p.galley(
+        egui::pos2(rect.right() + tile * 0.4, left_center.y - word.size().y / 2.0),
+        word,
+        TEXT,
+    );
 }
 
 /// A soft round light in the accent that fades out over `radius`.
@@ -359,13 +431,12 @@ fn zone(ui: &mut egui::Ui, size: egui::Vec2, layout: egui::Layout) -> egui::Ui {
     ui.new_child(egui::UiBuilder::new().max_rect(rect).layout(layout))
 }
 
-/// A toolbar split into a left zone, a middle zone `center` points wide and a
-/// right zone as wide as the left one, so the middle sits in the center
-/// whatever the sides hold.
+/// A toolbar split into a left zone and a middle zone `center` points wide;
+/// the space right of the middle is as wide as the left zone, so the middle
+/// sits in the center whatever the left holds.
 struct Bar {
     left: egui::Ui,
     middle: egui::Ui,
-    right: egui::Ui,
 }
 
 impl Bar {
@@ -381,7 +452,6 @@ impl Bar {
         Self {
             left: split(side, egui::Layout::left_to_right(egui::Align::Center)),
             middle: split(width - 2.0 * side, egui::Layout::left_to_right(egui::Align::Center)),
-            right: split(side, egui::Layout::right_to_left(egui::Align::Center)),
         }
     }
 }
@@ -403,10 +473,16 @@ fn text_line(
     ui.painter().layout_job(job)
 }
 
-/// Paint `galley` vertically centered, starting at the left of `rect`.
+/// Paint `galley` vertically centered in `rect`, on the side its alignment asks for.
+/// A right-aligned galley hangs left of its origin, so it is anchored at the right edge.
 fn galley_in(p: &egui::Painter, rect: egui::Rect, galley: Arc<egui::Galley>, color: egui::Color32) {
     let top = rect.center().y - galley.size().y / 2.0;
-    p.galley(egui::pos2(rect.left(), top), galley, color);
+    let x = match galley.job.halign {
+        egui::Align::Min => rect.left(),
+        egui::Align::Center => rect.center().x,
+        egui::Align::Max => rect.right(),
+    };
+    p.galley(egui::pos2(x, top), galley, color);
 }
 
 /// A title over a quieter second line, each cut to `width` and centered in its row.
@@ -431,6 +507,20 @@ fn initial(name: &str) -> String {
         .and_then(|letter| letter.to_uppercase().next())
         .unwrap_or('?')
         .to_string()
+}
+
+/// A failed request in words a listener understands; the raw text stays on hover.
+fn human_error(raw: &str) -> &'static str {
+    let lower = raw.to_lowercase();
+    if lower.contains("wrong username") || lower.contains("http 401") || lower.contains("http 403") {
+        "Anmeldung abgelehnt"
+    } else if lower.contains("http 5") || lower.contains("connect") || lower.contains("timed out") || lower.contains("dns") {
+        "Server nicht erreichbar"
+    } else if lower.contains("http 404") {
+        "Nicht gefunden"
+    } else {
+        "Anfrage fehlgeschlagen"
+    }
 }
 
 /// "3 Alben" or "1 Album".
@@ -485,45 +575,6 @@ fn icon_button(ui: &mut egui::Ui, icon: Icon, tooltip: &str) -> egui::Response {
     response.on_hover_text(tooltip)
 }
 
-/// A round, frameless button for a second-tier action, e.g. stop.
-fn round_icon_button(ui: &mut egui::Ui, icon: Icon) -> egui::Response {
-    let (rect, response) =
-        ui.allocate_exact_size(egui::vec2(CONTROL, CONTROL), egui::Sense::click());
-    let hovered = response.hovered();
-    if hovered {
-        ui.painter().circle_filled(rect.center(), CONTROL / 2.0, hover_fill());
-    }
-    paint_icon(
-        ui.painter(),
-        icon,
-        rect.center(),
-        ICON * 0.8,
-        if hovered { TEXT } else { TEXT_WEAK },
-    );
-    response
-}
-
-/// A quiet outlined button for a second-tier action, e.g. "Suchen".
-fn quiet_button(ui: &mut egui::Ui, label: &str) -> egui::Response {
-    let text = ui
-        .painter()
-        .layout_no_wrap(label.to_owned(), font(TEXT_BODY), TEXT);
-    let width = text.size().x + SPACE_XL;
-    let (rect, response) =
-        ui.allocate_exact_size(egui::vec2(width, CONTROL), egui::Sense::click());
-    let hovered = response.hovered();
-    ui.painter().rect(
-        rect,
-        RADIUS_M,
-        if hovered { SURFACE } else { ELEVATED },
-        stroke(1.0, border()),
-        egui::StrokeKind::Inside,
-    );
-    galley_in(ui.painter(), rect, text, TEXT);
-    focus_ring(ui, rect, RADIUS_M, &response);
-    response
-}
-
 /// The one filled button of the app: the accent, `width` points wide.
 fn accent_button(ui: &mut egui::Ui, icon: Option<Icon>, label: &str, width: f32) -> egui::Response {
     let text = ui
@@ -555,32 +606,50 @@ fn accent_button(ui: &mut egui::Ui, icon: Option<Icon>, label: &str, width: f32)
 fn section_label(ui: &mut egui::Ui, text: &str) {
     ui.add(egui::Label::new(
         egui::RichText::new(text.to_uppercase())
-            .size(TEXT_CAPTION)
-            .color(TEXT_WEAK),
+            .font(strong(TEXT_CAPTION))
+            .extra_letter_spacing(0.6)
+            .color(text_faint()),
     ));
 }
 
-/// The title of a view, e.g. "Alben".
-fn view_heading(ui: &mut egui::Ui, title: &str) {
-    ui.add(egui::Label::new(
-        egui::RichText::new(title)
-            .size(TEXT_HEADING)
-            .color(TEXT),
-    ));
-    ui.add_space(SPACE_S);
+/// The title of a view with an optional count beside it, e.g. "Alben  12".
+fn view_heading(ui: &mut egui::Ui, title: &str, count: Option<String>) {
+    // Bottom-aligned in a row one heading tall, so the count sits on the title's baseline.
+    let row = egui::vec2(ui.available_width(), TEXT_HEADING * 1.3);
+    ui.allocate_ui_with_layout(row, egui::Layout::left_to_right(egui::Align::Max), |ui| {
+        ui.spacing_mut().item_spacing.x = SPACE_S;
+        ui.add(egui::Label::new(
+            egui::RichText::new(title)
+                .font(strong(TEXT_HEADING))
+                .color(TEXT),
+        ));
+        if let Some(count) = count {
+            ui.add(egui::Label::new(
+                egui::RichText::new(count).size(TEXT_TITLE).color(text_faint()),
+            ));
+        }
+    });
+    ui.add_space(SPACE_L);
 }
 
 /// One line of the sidebar; returns `true` when it was clicked.
-fn nav_entry(ui: &mut egui::Ui, icon: Option<Icon>, label: &str, selected: bool) -> bool {
+/// `icon` leads a library entry; a playlist gets a dot in its own colour instead.
+fn nav_entry(ui: &mut egui::Ui, icon: Option<Icon>, dot: Option<egui::Color32>, label: &str, selected: bool) -> bool {
     let (rect, response) = ui.allocate_exact_size(
         egui::vec2(ui.available_width(), NAV_ROW),
         egui::Sense::click(),
     );
     let hovered = response.hovered();
-    let color = if selected || hovered { TEXT } else { TEXT_WEAK };
+    let color = if selected {
+        ACCENT
+    } else if hovered {
+        TEXT
+    } else {
+        TEXT_WEAK
+    };
     let p = ui.painter();
     if selected {
-        p.rect_filled(rect, RADIUS_M, ELEVATED);
+        p.rect_filled(rect, RADIUS_M, accent_tint(0.14));
     } else if hovered {
         p.rect_filled(rect, RADIUS_M, hover_fill());
     }
@@ -591,9 +660,13 @@ fn nav_entry(ui: &mut egui::Ui, icon: Option<Icon>, label: &str, selected: bool)
             icon,
             egui::pos2(left + ICON / 2.0, rect.center().y),
             ICON,
-            if selected { ACCENT } else { color },
+            color,
         );
         left += ICON + SPACE_M;
+    }
+    if let Some(dot) = dot {
+        p.circle_filled(egui::pos2(left + 3.0, rect.center().y), 3.5, dot);
+        left += 6.0 + SPACE_M;
     }
     let text = egui::Rect::from_min_max(
         egui::pos2(left, rect.top()),
@@ -659,9 +732,11 @@ fn list_state(ui: &mut egui::Ui, ready: bool, icon: Icon, loading: &str, empty: 
 
 /// A round avatar with the first letter of `name` on it.
 fn paint_avatar(p: &egui::Painter, center: egui::Pos2, radius: f32, name: &str) {
+    let hue = hue_of(name);
     p.circle_filled(center, radius, ELEVATED);
-    let letter = p.layout_no_wrap(initial(name), font(radius * 0.8), ACCENT);
-    p.galley(center - letter.size() / 2.0, letter, ACCENT);
+    p.circle_filled(center, radius, hue.gamma_multiply(0.16));
+    let letter = p.layout_no_wrap(initial(name), strong(radius * 0.8), hue);
+    p.galley(center - letter.size() / 2.0, letter, hue);
 }
 
 // ---------------------------------------------------------------------------
@@ -688,6 +763,8 @@ enum Msg {
     PlaylistTracks(Vec<Song>),
     Search(SearchHit),
     Cover(String, Vec<u8>),
+    /// A cover could not be fetched; its tile keeps the placeholder, no error shown.
+    CoverFailed(String),
     Stream(Box<Song>, Vec<u8>),
     Error(String),
 }
@@ -697,8 +774,12 @@ enum Msg {
 struct Playback {
     /// The stream of the chosen song is still on its way.
     loading: bool,
+    /// A track is loaded, playing or paused.
+    active: bool,
     /// Sound is coming out.
     playing: bool,
+    /// Seconds into the current track.
+    elapsed: u64,
 }
 
 impl Playback {
@@ -706,7 +787,9 @@ impl Playback {
         let state = player.state();
         Self {
             loading: stream_pending && !state.active,
+            active: state.active,
             playing: state.active && !state.paused,
+            elapsed: state.elapsed,
         }
     }
 }
@@ -805,10 +888,10 @@ fn song_header(ui: &mut egui::Ui, cells: &Cells) {
         )
     };
     let caption = |text: &str, rect: egui::Rect, halign: egui::Align| {
-        let galley = text_line(ui, text, rect.width(), font(TEXT_CAPTION), TEXT_WEAK, halign);
-        galley_in(p, rect, galley, TEXT_WEAK);
+        let galley = text_line(ui, &text.to_uppercase(), rect.width(), strong(TEXT_CAPTION - 0.5), text_faint(), halign);
+        galley_in(p, rect, galley, text_faint());
     };
-    caption("#", cell((0.0, INDEX_WIDTH - SPACE_S)), egui::Align::Max);
+    caption("#", cell((0.0, INDEX_WIDTH - SPACE_M)), egui::Align::Max);
     caption("Titel", cell(cells.title), egui::Align::Min);
     for (column, label) in [(cells.artist, "Künstler"), (cells.album, "Album")] {
         if let Some(column) = column {
@@ -868,50 +951,47 @@ fn artist_header(ui: &mut egui::Ui, name: &str, count: Option<usize>) {
     let p = ui.painter();
     let avatar = rect.left_center() + egui::vec2(HEADER_AVATAR / 2.0, 0.0);
     paint_avatar(p, avatar, HEADER_AVATAR / 2.0, name);
-    let title = p.layout_no_wrap(name.to_owned(), font(TEXT_HEADING), TEXT);
+    let title = p.layout_no_wrap(name.to_owned(), strong(TEXT_DISPLAY), TEXT);
+    let eyebrow = p.layout_no_wrap("KÜNSTLER".to_owned(), strong(TEXT_CAPTION), ACCENT);
     let count = count.map(|count| {
         let count = p.layout_no_wrap(album_count(count), font(TEXT_BODY), TEXT_WEAK);
         (count.size().y, count)
     });
     let left = rect.left() + HEADER_AVATAR + SPACE_XL;
     let above = count.as_ref().map_or(0.0, |(height, _)| height + SPACE_XS);
+    let title_top = rect.bottom() - above - title.size().y;
     p.galley(
-        egui::pos2(left, rect.bottom() - above - title.size().y),
-        title,
-        TEXT,
+        egui::pos2(left, title_top - SPACE_XS - eyebrow.size().y),
+        eyebrow,
+        ACCENT,
     );
+    p.galley(egui::pos2(left, title_top), title, TEXT);
     if let Some((_, count)) = count {
         p.galley(egui::pos2(left, rect.bottom() - count.size().y), count, TEXT_WEAK);
     }
 }
 
-/// Left cell of a row of the login form: the field's name, centered beside it.
-fn login_label(ui: &mut egui::Ui, label: &str) {
-    ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-        ui.add(egui::Label::new(
-            egui::RichText::new(label).color(TEXT_WEAK),
-        ));
-    });
-}
-
 /// Text input of the login form; returns `true` when Enter was pressed in it.
-fn login_input(ui: &mut egui::Ui, value: &mut String, secret: bool, hint: &str, width: f32) -> bool {
+fn login_input(ui: &mut egui::Ui, value: &mut String, secret: bool, hint: &str) -> bool {
+    let width = ui.available_width();
     let response = ui.add(
         egui::TextEdit::singleline(value)
             .password(secret)
             .hint_text(hint)
             .desired_width(width)
             .min_size(egui::vec2(width, CONTROL))
-            .margin(egui::Margin::symmetric(SPACE_M as i8, 8)),
+            .margin(egui::Margin::symmetric(SPACE_M as i8, 9)),
     );
     response.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter))
 }
 
-/// Label and text field of one row of the login form.
+/// A caption over a full-width text field, one block of the login form.
 fn login_field(ui: &mut egui::Ui, label: &str, value: &mut String, secret: bool, hint: &str) -> bool {
-    login_label(ui, label);
-    let submitted = login_input(ui, value, secret, hint, FIELD_WIDTH);
-    ui.end_row();
+    ui.add(egui::Label::new(
+        egui::RichText::new(label).size(TEXT_SMALL).color(TEXT_WEAK),
+    ));
+    let submitted = login_input(ui, value, secret, hint);
+    ui.add_space(SPACE_S);
     submitted
 }
 
@@ -928,14 +1008,22 @@ struct App {
     search: String,
     search_hit: SearchHit,
     now_playing: Option<Song>,
+    /// The list the current track was started from; next and previous walk it.
+    queue: Vec<Song>,
     textures: HashMap<String, egui::TextureHandle>,
+    /// The average colour of each loaded cover, for the glow behind a detail header.
+    tints: HashMap<String, egui::Color32>,
     pending_covers: HashSet<String>,
+    /// Covers the server could not deliver; they keep a still placeholder.
+    failed_covers: HashSet<String>,
     tx: Sender<Msg>,
     rx: Receiver<Msg>,
     player: Player,
     loading: usize,
     status: Option<String>,
     login_error: Option<String>,
+    /// The optional gateway fields of the login form are unfolded.
+    show_gateway: bool,
     ready: Ready,
     /// The stream of the chosen song has not arrived yet.
     stream_pending: bool,
@@ -958,6 +1046,7 @@ impl App {
             .and_then(|raw| serde_json::from_str(&raw).ok())
             .unwrap_or_default();
         let (tx, rx) = channel();
+        let gateway = !settings.api_key.is_empty() || !settings.basic_user.is_empty();
         let mut app = Self {
             logged_in: !settings.base.is_empty(),
             settings,
@@ -971,14 +1060,18 @@ impl App {
             search: String::new(),
             search_hit: SearchHit::default(),
             now_playing: None,
+            queue: Vec::new(),
             textures: HashMap::new(),
+            tints: HashMap::new(),
             pending_covers: HashSet::new(),
+            failed_covers: HashSet::new(),
             tx,
             rx,
             player: Player::spawn(),
             loading: 0,
             status: None,
             login_error: None,
+            show_gateway: gateway,
             ready: Ready::default(),
             stream_pending: false,
             autoplay: None,
@@ -1117,6 +1210,32 @@ impl App {
         });
     }
 
+    /// Play `songs[index]` and keep `songs` as the queue around it.
+    fn play_from(&mut self, ctx: &egui::Context, songs: &[Song], index: usize) {
+        if let Some(song) = songs.get(index).cloned() {
+            self.queue = songs.to_vec();
+            self.play(ctx, &song);
+        }
+    }
+
+    /// Where the current track sits in the queue.
+    fn queue_position(&self) -> Option<usize> {
+        let now = self.now_playing.as_ref()?;
+        self.queue.iter().position(|song| song.id == now.id)
+    }
+
+    /// Move `step` tracks through the queue; past either end playback just stops there.
+    fn skip(&mut self, ctx: &egui::Context, step: isize) {
+        let Some(position) = self.queue_position() else {
+            return;
+        };
+        let target = position as isize + step;
+        if target >= 0 && (target as usize) < self.queue.len() {
+            let song = self.queue[target as usize].clone();
+            self.play(ctx, &song);
+        }
+    }
+
     fn play(&mut self, ctx: &egui::Context, song: &Song) {
         let song = song.clone();
         self.now_playing = Some(song.clone());
@@ -1138,7 +1257,7 @@ impl App {
         let id = cover_id.to_string();
         self.spawn(ctx, move |client| match client.cover(&id, 400) {
             Ok(bytes) => Msg::Cover(id, bytes),
-            Err(error) => Msg::Error(error),
+            Err(_) => Msg::CoverFailed(id),
         });
     }
 
@@ -1177,9 +1296,8 @@ impl App {
                         == self.album.as_ref().map(|album| album.id.as_str());
                     self.autoplay = None;
                     if starts {
-                        if let Some(first) = self.songs.first().cloned() {
-                            self.play(ctx, &first);
-                        }
+                        let songs = self.songs.clone();
+                        self.play_from(ctx, &songs, 0);
                     }
                 }
                 Msg::Playlists(playlists) => {
@@ -1198,11 +1316,26 @@ impl App {
                     self.pending_covers.remove(&id);
                     if let Ok(image) = image::load_from_memory(&bytes) {
                         let rgba = image.to_rgba8();
+                        let (sum, count) = rgba.pixels().step_by(7).fold(([0u64; 3], 0u64), |(mut sum, count), px| {
+                            for channel in 0..3 {
+                                sum[channel] += px.0[channel] as u64;
+                            }
+                            (sum, count + 1)
+                        });
+                        if count > 0 {
+                            let mean = |channel: usize| (sum[channel] / count) as u8;
+                            self.tints.insert(id.clone(), egui::Color32::from_rgb(mean(0), mean(1), mean(2)));
+                        }
                         let size = [rgba.width() as usize, rgba.height() as usize];
                         let pixels = egui::ColorImage::from_rgba_unmultiplied(size, rgba.as_raw());
                         let texture = ctx.load_texture(id.clone(), pixels, Default::default());
                         self.textures.insert(id, texture);
                     }
+                }
+                Msg::CoverFailed(id) => {
+                    // Leave it pending so the tile is not requested again every frame,
+                    // and remember it as failed so it stops pulsing.
+                    self.failed_covers.insert(id);
                 }
                 Msg::Stream(song, bytes) => {
                     self.player.play(bytes);
@@ -1281,71 +1414,64 @@ impl App {
             basic_password,
         } = &mut self.settings;
         ui.set_width(LOGIN_WIDTH);
-        ui.spacing_mut().item_spacing = egui::vec2(SPACE_L, SPACE_S);
+        ui.spacing_mut().item_spacing = egui::vec2(SPACE_M, 6.0);
         ui.visuals_mut().text_edit_bg_color = Some(SURFACE);
 
-        // Wordmark and subtitle.
+        // Logo and subtitle, both centered.
         let (_, brand) = ui.allocate_space(egui::vec2(LOGIN_WIDTH, TEXT_DISPLAY * 1.3));
-        let word = ui
-            .painter()
-            .layout_no_wrap("klang".to_owned(), font(TEXT_DISPLAY), ACCENT);
-        let mark = ICON * 1.5;
-        let left = brand.center().x - (mark + SPACE_M + word.size().x) / 2.0;
-        paint_icon(
-            ui.painter(),
-            Icon::Mark,
-            egui::pos2(left + mark / 2.0, brand.center().y),
-            mark,
-            ACCENT,
-        );
-        ui.painter().galley(
-            egui::pos2(left + mark + SPACE_M, brand.center().y - word.size().y / 2.0),
-            word,
-            ACCENT,
-        );
-        ui.add(
-            egui::Label::new(egui::RichText::new("Navidrome / Subsonic verbinden").color(TEXT_WEAK))
-                .halign(egui::Align::Center),
-        );
+        let tile = 34.0;
+        let width = logo_width(ui.painter(), tile);
+        paint_logo(ui.painter(), egui::pos2(brand.center().x - width / 2.0, brand.center().y), tile);
+        ui.vertical_centered(|ui| {
+            ui.add(egui::Label::new(
+                egui::RichText::new("Navidrome / Subsonic verbinden").color(TEXT_WEAK),
+            ));
+        });
 
-        #[cfg(test)]
-        eprintln!("PROBE after-brand min={:?} max={:?} avail={:?}", ui.min_rect(), ui.max_rect(), ui.available_rect_before_wrap());
         let mut submit = false;
         ui.add_space(SPACE_XL);
-        section_label(ui, "Server");
-        ui.add_space(SPACE_XS);
-        egui::Grid::new("login-server")
-            .num_columns(2)
-            .spacing([SPACE_M, SPACE_S])
-            .show(ui, |ui| {
-                submit |= login_field(ui, "Server", base, false, "https://music.example.org");
-                submit |= login_field(ui, "Benutzer", user, false, "");
-                submit |= login_field(ui, "Passwort", password, true, "");
-            });
-        #[cfg(test)]
-        eprintln!("PROBE after-grid1 min={:?} max={:?} avail={:?}", ui.min_rect(), ui.max_rect(), ui.available_rect_before_wrap());
-        ui.add_space(SPACE_XL);
-        section_label(ui, "Gateway (optional)");
-        ui.add_space(SPACE_XS);
-        egui::Grid::new("login-gateway")
-            .num_columns(2)
-            .spacing([SPACE_M, SPACE_S])
-            .show(ui, |ui| {
-                submit |= login_field(ui, "API-Key", api_key, false, "X-Api-Key des Gateways");
-                login_label(ui, "Basic Auth");
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = SPACE_M;
-                    let half = (FIELD_WIDTH - SPACE_M) / 2.0;
-                    submit |= login_input(ui, basic_user, false, "Benutzer", half);
-                    submit |= login_input(ui, basic_password, true, "Passwort", half);
-                });
-                ui.end_row();
-            });
+        submit |= login_field(ui, "Server", base, false, "https://music.example.org");
+        ui.columns(2, |halves| {
+            submit |= login_field(&mut halves[0], "Benutzer", user, false, "");
+            submit |= login_field(&mut halves[1], "Passwort", password, true, "");
+        });
 
-        #[cfg(test)]
-        eprintln!("PROBE after-grid2 min={:?} max={:?} avail={:?}", ui.min_rect(), ui.max_rect(), ui.available_rect_before_wrap());
+        // The gateway is rarely needed, so it stays folded until asked for.
+        ui.add_space(SPACE_S);
+        let open = self.show_gateway;
+        let label = ui
+            .painter()
+            .layout_no_wrap("Gateway (optional)".to_owned(), font(TEXT_SMALL), TEXT);
+        let (rect, toggle) = ui.allocate_exact_size(
+            egui::vec2(ICON + SPACE_XS + label.size().x, ICON),
+            egui::Sense::click(),
+        );
+        let color = if open || toggle.hovered() { TEXT } else { TEXT_WEAK };
+        let chevron = rect.left_center() + egui::vec2(ICON / 2.0 - 2.0, 0.0);
+        let (a, b, c) = if open {
+            (egui::vec2(-4.0, -2.0), egui::vec2(0.0, 2.5), egui::vec2(4.0, -2.0))
+        } else {
+            (egui::vec2(-2.0, -4.0), egui::vec2(2.5, 0.0), egui::vec2(-2.0, 4.0))
+        };
+        ui.painter().add(egui::Shape::line(
+            vec![chevron + a, chevron + b, chevron + c],
+            stroke(1.5, color),
+        ));
+        let text_rect = egui::Rect::from_min_max(egui::pos2(rect.left() + ICON + SPACE_XS, rect.top()), rect.max);
+        galley_in(ui.painter(), text_rect, label, color);
+        if toggle.clicked() {
+            self.show_gateway = !open;
+        }
+        if open {
+            ui.add_space(SPACE_XS);
+            submit |= login_field(ui, "API-Key", api_key, false, "X-Api-Key des Gateways");
+            ui.columns(2, |halves| {
+                submit |= login_field(&mut halves[0], "Basic-Auth-Benutzer", basic_user, false, "");
+                submit |= login_field(&mut halves[1], "Basic-Auth-Passwort", basic_password, true, "");
+            });
+        }
         ui.add_space(SPACE_XL);
-        submit |= accent_button(ui, None, "Verbinden", LOGIN_WIDTH).clicked();
+        submit |= accent_button(ui, None, "Verbinden", ui.available_width()).clicked();
         if let Some(error) = &self.login_error {
             ui.add_space(SPACE_M);
             egui::Frame {
@@ -1356,11 +1482,17 @@ impl App {
                 ..Default::default()
             }
             .show(ui, |ui| {
-                ui.add(egui::Label::new(egui::RichText::new(error.clone()).color(DANGER)).wrap());
+                ui.set_width(ui.available_width());
+                ui.spacing_mut().item_spacing.y = SPACE_XS;
+                ui.add(egui::Label::new(
+                    egui::RichText::new(human_error(error)).font(strong(TEXT_BODY)).color(DANGER),
+                ));
+                ui.add(
+                    egui::Label::new(egui::RichText::new(error.clone()).size(TEXT_SMALL).color(TEXT_WEAK))
+                        .wrap(),
+                );
             });
         }
-        #[cfg(test)]
-        eprintln!("PROBE end min={:?} max={:?} avail={:?}", ui.min_rect(), ui.max_rect(), ui.available_rect_before_wrap());
         if submit {
             self.logged_in = true;
             self.connect(ctx);
@@ -1377,17 +1509,9 @@ impl App {
             .show(ctx, |ui| {
                 ui.spacing_mut().item_spacing = egui::vec2(SPACE_S, SPACE_XS);
 
-                // The wordmark sits level with the toolbar next to it.
+                // The logo sits level with the toolbar next to it.
                 let (_, brand) = ui.allocate_space(egui::vec2(ui.available_width(), TOP_BAR_HEIGHT));
-                let mark = brand.left_center() + egui::vec2(SPACE_M + ICON / 2.0, 0.0);
-                paint_icon(ui.painter(), Icon::Mark, mark, ICON, ACCENT);
-                ui.painter().text(
-                    mark + egui::vec2(ICON / 2.0 + SPACE_M, 0.0),
-                    egui::Align2::LEFT_CENTER,
-                    "klang",
-                    font(TEXT_TITLE + 2.0),
-                    TEXT,
-                );
+                paint_logo(ui.painter(), brand.left_center() + egui::vec2(SPACE_S, 0.0), 24.0);
 
                 ui.add_space(SPACE_M);
                 section_label(ui, "Bibliothek");
@@ -1400,7 +1524,7 @@ impl App {
                 for (icon, label, target) in entries {
                     let selected =
                         std::mem::discriminant(&self.view) == std::mem::discriminant(&target);
-                    if nav_entry(ui, Some(icon), label, selected) {
+                    if nav_entry(ui, Some(icon), None, label, selected) {
                         self.view = target;
                     }
                 }
@@ -1416,7 +1540,7 @@ impl App {
                     .show(ui, |ui| {
                         for playlist in &playlists {
                             let selected = matches!(&view, View::Playlist { id, .. } if *id == playlist.id);
-                            if nav_entry(ui, None, &playlist.name, selected) {
+                            if nav_entry(ui, None, Some(if selected { ACCENT } else { SURFACE }), &playlist.name, selected) {
                                 self.open_playlist(ctx, playlist);
                             }
                         }
@@ -1437,15 +1561,18 @@ impl App {
     fn top_bar(&mut self, ctx: &egui::Context) {
         egui::TopBottomPanel::top("top")
             .exact_height(TOP_BAR_HEIGHT)
-            .frame(surface(BG, egui::Margin::symmetric(16, 0)))
+            .frame(surface(BG, egui::Margin { left: 24, right: 16, top: 0, bottom: 0 }))
             .show(ctx, |ui| {
-                // Reload on the left, status on the right, search in the middle.
-                let mut bar = Bar::new(ui, ui.available_height(), SEARCH_WIDTH);
-                if icon_button(&mut bar.left, Icon::Reload, "Neu laden").clicked() {
-                    self.refresh(ctx);
-                }
-                self.search_field(ctx, &mut bar.middle);
-                self.status_ui(&mut bar.right);
+                // Search on the content's left edge; status and reload on the right.
+                ui.horizontal_centered(|ui| {
+                    self.search_field(ctx, ui);
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if icon_button(ui, Icon::Reload, "Neu laden").clicked() {
+                            self.refresh(ctx);
+                        }
+                        self.status_ui(ui);
+                    });
+                });
             });
     }
 
@@ -1457,13 +1584,7 @@ impl App {
             state.corner_radius = PILL;
         }
 
-        let button = ui
-            .painter()
-            .layout_no_wrap("Suchen".to_owned(), font(TEXT_BODY), TEXT)
-            .size()
-            .x
-            + SPACE_XL;
-        let width = SEARCH_WIDTH - button - SPACE_S;
+        let width = SEARCH_WIDTH.min(ui.available_width() - CONTROL * 2.0);
         let response = ui.add(
             egui::TextEdit::singleline(&mut self.search)
                 .hint_text("Suchen…")
@@ -1484,7 +1605,7 @@ impl App {
             TEXT_WEAK,
         );
         let enter = response.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-        if enter || quiet_button(ui, "Suchen").clicked() {
+        if enter {
             self.run_search(ctx);
         }
     }
@@ -1495,12 +1616,27 @@ impl App {
             ui.add(egui::Spinner::new().size(ICON).color(ACCENT));
         }
         if let Some(status) = &self.status {
-            // "Server <version>" is good news; everything else is a failed request.
-            let color = if status.starts_with("Server ") { TEXT_WEAK } else { DANGER };
-            ui.add(
-                egui::Label::new(egui::RichText::new(status.clone()).size(TEXT_SMALL).color(color))
-                    .truncate(),
-            );
+            // "Server <version>" is good news; everything else is a failed request,
+            // shown in plain words with the raw message on hover.
+            if status.starts_with("Server ") {
+                ui.add(egui::Label::new(
+                    egui::RichText::new(status.clone()).size(TEXT_SMALL).color(text_faint()),
+                ));
+            } else {
+                egui::Frame {
+                    fill: DANGER.gamma_multiply(0.12),
+                    corner_radius: PILL,
+                    inner_margin: egui::Margin::symmetric(12, 5),
+                    ..Default::default()
+                }
+                .show(ui, |ui| {
+                    ui.add(egui::Label::new(
+                        egui::RichText::new(human_error(status)).size(TEXT_SMALL).color(DANGER),
+                    ))
+                })
+                .response
+                .on_hover_text(status.clone());
+            }
         }
     }
 
@@ -1509,19 +1645,16 @@ impl App {
     fn player_bar(&mut self, ctx: &egui::Context) {
         egui::TopBottomPanel::bottom("player")
             .exact_height(PLAYER_BAR_HEIGHT)
-            .frame(surface(PANEL, egui::Margin::symmetric(16, 0)))
+            .frame(surface(ELEVATED, egui::Margin::symmetric(24, 0)))
             .show(ctx, |ui| {
-                // Equal side zones keep the transport controls centered.
-                let mut bar = Bar::new(ui, ui.available_height(), PLAY_BUTTON + SPACE_S + CONTROL);
+                let edge = ui.max_rect().expand2(egui::vec2(24.0, 0.0));
+                ui.painter().hline(edge.x_range(), edge.top() + 0.5, stroke(1.0, border()));
+                // Track on the left, transport and progress in the middle, the
+                // right zone mirrors the left so the middle stays centered.
+                let center = (ui.available_width() * 0.42).clamp(230.0, 520.0);
+                let mut bar = Bar::new(ui, ui.available_height(), center);
                 self.now_playing_ui(ctx, &mut bar.left);
-                self.transport_ui(&mut bar.middle);
-                if let Some(song) = &self.now_playing {
-                    bar.right.add(egui::Label::new(
-                        egui::RichText::new(format_duration(song.duration))
-                            .size(TEXT_SMALL)
-                            .color(TEXT_WEAK),
-                    ));
-                }
+                self.transport_ui(ctx, &mut bar.middle);
             });
     }
 
@@ -1530,7 +1663,7 @@ impl App {
         let Some(song) = self.now_playing.clone() else {
             self.cover_thumb(ui, "", COVER_THUMB);
             ui.add(egui::Label::new(
-                egui::RichText::new("nichts läuft").color(TEXT_WEAK),
+                egui::RichText::new("Nichts läuft").color(TEXT_WEAK),
             ));
             return;
         };
@@ -1539,46 +1672,107 @@ impl App {
         stacked_lines(ui, &song.title, &song.artist, ui.available_width());
     }
 
-    fn transport_ui(&mut self, ui: &mut egui::Ui) {
-        ui.spacing_mut().item_spacing.x = SPACE_S;
-        let loaded = self.now_playing.is_some();
-        // Play and pause share the one accent button; it spins while the stream loads.
-        let (rect, response) = ui.allocate_exact_size(
+    /// Previous, play/pause and next over a progress line that seeks on click.
+    fn transport_ui(&mut self, ctx: &egui::Context, ui: &mut egui::Ui) {
+        let area = ui.max_rect();
+        let song = self.now_playing.clone();
+        let loaded = song.is_some();
+        let position = self.queue_position();
+        let has_previous = position.is_some_and(|index| index > 0);
+        let has_next = position.is_some_and(|index| index + 1 < self.queue.len());
+
+        // Buttons sit a little above the middle to leave room for the line,
+        // which only shows while something is loaded.
+        let buttons_y = if loaded { area.center().y - SPACE_M } else { area.center().y };
+        let play = egui::Rect::from_center_size(
+            egui::pos2(area.center().x, buttons_y),
             egui::vec2(PLAY_BUTTON, PLAY_BUTTON),
-            egui::Sense::click(),
         );
+        let response = ui.interact(play, ui.id().with("play"), egui::Sense::click());
         let fill = match (loaded, response.is_pointer_button_down_on(), response.hovered()) {
-            (false, _, _) => ELEVATED,
+            (false, _, _) => SURFACE,
             (_, true, _) => accent_pressed(),
             (_, _, true) => accent_hover(),
             _ => ACCENT,
         };
         let p = ui.painter();
-        p.circle_filled(rect.center(), PLAY_BUTTON / 2.0, fill);
+        p.circle_filled(play.center(), PLAY_BUTTON / 2.0, fill);
         if self.playback.loading {
-            let spinner = egui::Rect::from_center_size(rect.center(), egui::vec2(PLAY_BUTTON / 2.0, PLAY_BUTTON / 2.0));
             egui::Spinner::new()
                 .size(PLAY_BUTTON / 2.0)
                 .color(ON_ACCENT)
-                .paint_at(ui, spinner);
+                .paint_at(ui, play.shrink(PLAY_BUTTON / 4.0));
         } else {
             let icon = if self.playback.playing { Icon::Pause } else { Icon::Play };
-            paint_icon(
-                p,
-                icon,
-                rect.center(),
-                PLAY_BUTTON * 0.6,
-                if loaded { ON_ACCENT } else { text_faint() },
-            );
+            paint_icon(p, icon, play.center(), PLAY_BUTTON * 0.5, if loaded { ON_ACCENT } else { text_faint() });
         }
-        focus_ring(ui, rect, PILL, &response);
+        focus_ring(ui, play, PILL, &response);
         if loaded && response.clicked() {
-            self.player.toggle();
+            if self.playback.active {
+                self.player.toggle();
+            } else if let Some(song) = &song {
+                self.play(ctx, song);
+            }
         }
-        if round_icon_button(ui, Icon::Stop).clicked() {
-            self.player.stop();
-            self.now_playing = None;
-            self.stream_pending = false;
+
+        for (icon, step, enabled) in [(Icon::Previous, -1, has_previous), (Icon::Next, 1, has_next)] {
+            let center = play.center() + egui::vec2(step as f32 * (PLAY_BUTTON / 2.0 + SPACE_L + CONTROL / 2.0), 0.0);
+            let rect = egui::Rect::from_center_size(center, egui::vec2(CONTROL, CONTROL));
+            let response = ui.interact(rect, ui.id().with(("skip", step)), egui::Sense::click());
+            let hovered = enabled && response.hovered();
+            if hovered {
+                ui.painter().circle_filled(center, CONTROL / 2.0, hover_fill());
+            }
+            let color = match (enabled, hovered) {
+                (false, _) => SURFACE,
+                (_, true) => TEXT,
+                _ => TEXT_WEAK,
+            };
+            paint_icon(ui.painter(), icon, center, ICON, color);
+            if enabled && response.clicked() {
+                self.skip(ctx, step);
+            }
+        }
+
+        if !loaded {
+            return;
+        }
+        // Elapsed | line | total.
+        let line_y = area.center().y + PLAY_BUTTON / 2.0 + 2.0;
+        let duration = song.as_ref().map_or(0, |song| song.duration);
+        let elapsed = self.playback.elapsed.min(duration);
+        let label = |text: String| ui.painter().layout_no_wrap(text, font(TEXT_CAPTION), TEXT_WEAK);
+        let (left, right) = if loaded {
+            (label(format_duration(elapsed)), label(format_duration(duration)))
+        } else {
+            (label("0:00".into()), label("0:00".into()))
+        };
+        let gutter = 40.0;
+        let track = egui::Rect::from_min_max(
+            egui::pos2(area.left() + gutter, line_y - 2.0),
+            egui::pos2(area.right() - gutter, line_y + 2.0),
+        );
+        let p = ui.painter();
+        let weak = if loaded { TEXT_WEAK } else { text_faint() };
+        p.galley(egui::pos2(track.left() - SPACE_S - left.size().x, line_y - left.size().y / 2.0), left, weak);
+        p.galley(egui::pos2(track.right() + SPACE_S, line_y - right.size().y / 2.0), right, weak);
+        let seek = ui.interact(track.expand2(egui::vec2(0.0, 6.0)), ui.id().with("seek"), egui::Sense::click());
+        let hot = loaded && seek.hovered();
+        p.rect_filled(track, PILL, SURFACE);
+        if loaded && duration > 0 {
+            let done = elapsed as f32 / duration as f32;
+            let mut played = track;
+            played.set_width(track.width() * done);
+            p.rect_filled(played, PILL, if hot { ACCENT } else { TEXT });
+            if hot {
+                p.circle_filled(egui::pos2(played.right(), line_y), 6.0, TEXT);
+            }
+            if seek.clicked() {
+                if let Some(pointer) = seek.interact_pointer_pos() {
+                    let fraction = ((pointer.x - track.left()) / track.width()).clamp(0.0, 1.0);
+                    self.player.seek((fraction * duration as f32) as u64);
+                }
+            }
         }
     }
 
@@ -1593,7 +1787,7 @@ impl App {
                     .auto_shrink([false, false])
                     .show(ui, |ui| {
                         ui.spacing_mut().item_spacing = egui::vec2(SPACE_S, SPACE_S);
-                        surface(egui::Color32::TRANSPARENT, egui::Margin::symmetric(24, 16))
+                        surface(egui::Color32::TRANSPARENT, egui::Margin { left: 24, right: 24, top: 16, bottom: 32 })
                             .show(ui, |ui| self.content(ctx, ui));
                     });
             });
@@ -1603,15 +1797,15 @@ impl App {
         let view = self.view.clone();
         match &view {
             View::Albums => {
-                view_heading(ui, "Alben");
+                view_heading(ui, "Alben", (!self.albums.is_empty()).then(|| self.albums.len().to_string()));
                 self.album_grid(ctx, ui);
             }
             View::Artists => {
-                view_heading(ui, "Künstler");
+                view_heading(ui, "Künstler", (!self.artists.is_empty()).then(|| self.artists.len().to_string()));
                 self.artist_list(ctx, ui);
             }
             View::Playlists => {
-                view_heading(ui, "Playlists");
+                view_heading(ui, "Playlists", (!self.playlists.is_empty()).then(|| self.playlists.len().to_string()));
                 self.playlist_grid(ctx, ui);
             }
             View::Search => self.search_view(ctx, ui),
@@ -1642,9 +1836,9 @@ impl App {
 
     /// A grid of album covers that fills the width.
     fn album_tiles(&mut self, ctx: &egui::Context, ui: &mut egui::Ui, albums: &[Album]) {
-        let card = tile_width(ui.available_width(), SPACE_XL, 176.0, 208.0);
+        let card = tile_width(ui.available_width(), SPACE_L, 176.0, 240.0);
         ui.horizontal_wrapped(|ui| {
-            ui.spacing_mut().item_spacing = egui::vec2(SPACE_XL, SPACE_XL);
+            ui.spacing_mut().item_spacing = egui::vec2(SPACE_L, SPACE_XL);
             for album in albums {
                 self.ensure_cover(ctx, &album.cover_art);
                 let action = self.tile(
@@ -1677,9 +1871,9 @@ impl App {
             );
             return;
         }
-        let card = tile_width(ui.available_width(), SPACE_XL, 176.0, 208.0);
+        let card = tile_width(ui.available_width(), SPACE_L, 176.0, 240.0);
         ui.horizontal_wrapped(|ui| {
-            ui.spacing_mut().item_spacing = egui::vec2(SPACE_XL, SPACE_XL);
+            ui.spacing_mut().item_spacing = egui::vec2(SPACE_L, SPACE_XL);
             for playlist in &playlists {
                 self.ensure_cover(ctx, &playlist.cover_art);
                 let second = format!("{} Titel", playlist.song_count);
@@ -1728,7 +1922,7 @@ impl App {
     }
 
     fn search_view(&mut self, ctx: &egui::Context, ui: &mut egui::Ui) {
-        view_heading(ui, "Suche");
+        view_heading(ui, "Suche", None);
         let hit = self.search_hit.clone();
         if !self.ready.search {
             loading_state(ui, "Es wird gesucht…");
@@ -1784,7 +1978,7 @@ impl App {
                 "Album",
                 &album.name,
                 &meta,
-                songs.first().cloned(),
+                &songs,
             );
             ui.add_space(SPACE_S);
         }
@@ -1805,7 +1999,7 @@ impl App {
         } else {
             vec![track_meta(&songs)]
         };
-        self.detail_header(ctx, ui, cover, "Playlist", name, &meta, None);
+        self.detail_header(ctx, ui, cover, "Playlist", name, &meta, &songs);
         ui.add_space(SPACE_S);
         if songs.is_empty() {
             list_state(ui, self.ready.songs, Icon::Note, "Titel werden geladen…", "Keine Titel");
@@ -1823,15 +2017,45 @@ impl App {
         kind: &str,
         title: &str,
         meta: &[String],
-        play_first: Option<Song>,
+        songs: &[Song],
     ) {
         self.ensure_cover(ctx, cover_id);
+        // The cover's colour washes down from the top of the view and fades out.
+        if let Some(tint) = self.tints.get(cover_id) {
+            let clip = ui.clip_rect();
+            let top = ui.cursor().top() - SPACE_XL;
+            let glow = egui::Rect::from_min_max(
+                egui::pos2(clip.left(), top),
+                egui::pos2(clip.right(), top + HEADER_COVER + SPACE_XL * 3.0),
+            );
+            let strong_tint = tint.gamma_multiply(0.32);
+            let mut mesh = egui::Mesh::default();
+            for (corner, color) in [
+                (glow.left_top(), strong_tint),
+                (glow.right_top(), strong_tint),
+                (glow.right_bottom(), egui::Color32::TRANSPARENT),
+                (glow.left_bottom(), egui::Color32::TRANSPARENT),
+            ] {
+                mesh.colored_vertex(corner, color);
+            }
+            mesh.add_triangle(0, 1, 2);
+            mesh.add_triangle(0, 2, 3);
+            ui.painter().add(egui::Shape::mesh(mesh));
+        }
         let mut row = zone(
             ui,
             egui::vec2(ui.available_width(), HEADER_COVER),
             egui::Layout::left_to_right(egui::Align::Min),
         );
         row.spacing_mut().item_spacing.x = SPACE_XL;
+        let shadow = egui::Shadow {
+            offset: [0, 12],
+            blur: 32,
+            spread: 0,
+            color: egui::Color32::from_black_alpha(120),
+        };
+        let cover = egui::Rect::from_min_size(row.cursor().min, egui::vec2(HEADER_COVER, HEADER_COVER));
+        row.painter().add(shadow.as_shape(cover, RADIUS_M));
         self.cover_thumb(&mut row, cover_id, HEADER_COVER);
         let width = row.available_width().max(0.0);
         let mut info = zone(
@@ -1841,26 +2065,35 @@ impl App {
         );
         info.spacing_mut().item_spacing.y = SPACE_XS;
         // Bottom-up, so the first widget added sits at the bottom of the cover.
-        if let Some(first) = play_first {
+        if !songs.is_empty() {
             if accent_button(&mut info, Some(Icon::Play), "Alles abspielen", 168.0).clicked() {
-                self.play(ctx, &first);
+                self.play_from(ctx, songs, 0);
             }
             info.add_space(SPACE_L);
         }
-        for line in meta.iter().rev() {
+        // The first meta line (the artist) carries more weight than the counts.
+        for (index, line) in meta.iter().enumerate().rev() {
+            let color = if index == 0 && meta.len() > 1 { TEXT } else { TEXT_WEAK };
             info.add(egui::Label::new(
-                egui::RichText::new(line).size(TEXT_BODY).color(TEXT_WEAK),
+                egui::RichText::new(line).size(TEXT_SMALL + 0.5).color(color),
             ));
         }
-        info.add(egui::Label::new(
-            egui::RichText::new(title)
-                .size(TEXT_HEADING)
-                .color(TEXT),
-        ));
+        info.add_space(SPACE_XS);
+        // Long names step down a size and get two lines before they are cut.
+        let width = info.available_width();
+        let fits = info.painter().layout_no_wrap(title.to_owned(), strong(TEXT_DISPLAY), TEXT).size().x <= width;
+        let mut job = egui::text::LayoutJob::simple(
+            title.to_owned(),
+            strong(if fits { TEXT_DISPLAY } else { TEXT_HEADING }),
+            TEXT,
+            width,
+        );
+        job.wrap.max_rows = 2;
+        info.add(egui::Label::new(job));
         info.add(egui::Label::new(
             egui::RichText::new(kind.to_uppercase())
-                .size(TEXT_CAPTION)
-                .color(TEXT_WEAK),
+                .font(strong(TEXT_CAPTION))
+                .color(ACCENT),
         ));
     }
 
@@ -1868,12 +2101,20 @@ impl App {
         let cells = cells(ui.available_width(), columns);
         song_header(ui, &cells);
         ui.spacing_mut().item_spacing.y = 0.0;
-        for song in songs {
-            self.song_row(ctx, ui, song, &cells);
+        for (index, song) in songs.iter().enumerate() {
+            if self.song_row(ui, song, &cells) {
+                let current = self.now_playing.as_ref().is_some_and(|now| now.id == song.id);
+                if current && self.playback.active {
+                    self.player.toggle();
+                } else {
+                    self.play_from(ctx, songs, index);
+                }
+            }
         }
     }
 
-    fn song_row(&mut self, ctx: &egui::Context, ui: &mut egui::Ui, song: &Song, cells: &Cells) {
+    /// One track; returns `true` when it was clicked.
+    fn song_row(&self, ui: &mut egui::Ui, song: &Song, cells: &Cells) -> bool {
         let (rect, response) = ui.allocate_exact_size(
             egui::vec2(ui.available_width(), ROW_HEIGHT),
             egui::Sense::click(),
@@ -1894,14 +2135,15 @@ impl App {
         };
 
         if current {
-            p.rect_filled(rect, RADIUS_S, accent_tint(if hovered { 0.28 } else { 0.18 }));
+            p.rect_filled(rect, RADIUS_S, accent_tint(if hovered { 0.16 } else { 0.11 }));
+
         } else if hovered {
             p.rect_filled(rect, RADIUS_S, hover_fill());
         }
 
         // The number gives way to a play control under the pointer, and to
         // bars while the track is playing.
-        let number = cell((0.0, INDEX_WIDTH - SPACE_S));
+        let number = cell((0.0, INDEX_WIDTH - SPACE_M));
         let control = number.right_center() - egui::vec2(ICON / 2.0 - 2.0, 0.0);
         if hovered && (playing || !current) {
             let (icon, color) = if playing { (Icon::Pause, ACCENT) } else { (Icon::Play, TEXT) };
@@ -1924,14 +2166,7 @@ impl App {
             TEXT_WEAK,
             egui::Align::Max,
         );
-
-        if response.clicked() {
-            if playing {
-                self.player.toggle();
-            } else {
-                self.play(ctx, song);
-            }
-        }
+        response.clicked()
     }
 
     // -- covers -------------------------------------------------------------
@@ -1940,7 +2175,7 @@ impl App {
     fn cover(&self, ui: &mut egui::Ui, cover_id: &str, size: f32) -> egui::Response {
         let (rect, response) =
             ui.allocate_exact_size(egui::vec2(size, size), egui::Sense::click());
-        self.paint_cover(ui, cover_id, rect, RADIUS_L);
+        self.paint_cover(ui, cover_id, rect, RADIUS_M);
         response
     }
 
@@ -1958,11 +2193,24 @@ impl App {
                 egui::Image::new(egui::load::SizedTexture::new(texture.id(), rect.size()))
                     .corner_radius(radius)
                     .paint_at(ui, rect);
-                p.rect_stroke(rect, radius, stroke(1.0, border()), egui::StrokeKind::Inside);
+                p.rect_stroke(rect, radius, stroke(1.0, TEXT.gamma_multiply(0.08)), egui::StrokeKind::Inside);
             }
             None => {
                 p.rect_filled(rect, radius, ELEVATED);
-                paint_icon(&p, Icon::Note, rect.center(), rect.width() * 0.26, text_faint());
+                if !cover_id.is_empty() {
+                    p.rect_filled(rect, radius, hue_of(cover_id).gamma_multiply(0.1));
+                }
+                // A cover on its way breathes; an empty slot stays still.
+                let pulse = if self.pending_covers.contains(cover_id) && !self.failed_covers.contains(cover_id) {
+                    let time = ui.input(|input| input.time) as f32;
+                    ui.ctx().request_repaint_after(std::time::Duration::from_millis(50));
+                    0.5 + 0.5 * (time * 2.5).sin()
+                } else {
+                    0.0
+                };
+                p.rect_filled(rect, radius, TEXT.gamma_multiply(0.03 * pulse));
+                p.rect_stroke(rect, radius, stroke(1.0, border()), egui::StrokeKind::Inside);
+                paint_icon(&p, Icon::Mark, rect.center(), rect.width() * 0.26, TEXT.gamma_multiply(0.22));
             }
         }
     }
@@ -1980,9 +2228,9 @@ impl App {
         playable: bool,
     ) -> TileAction {
         let tile_id = egui::Id::new(("klang-tile", id));
-        let title_line = text_line(ui, title, size, font(TEXT_BODY), TEXT, egui::Align::Min);
+        let title_line = text_line(ui, title, size, strong(TEXT_BODY - 0.5), TEXT, egui::Align::Min);
         let second_line = text_line(ui, second, size, font(TEXT_SMALL), TEXT_WEAK, egui::Align::Min);
-        let text_height = SPACE_S + title_line.size().y + second_line.size().y;
+        let text_height = SPACE_S + title_line.size().y + 2.0 + second_line.size().y;
         let mut card = zone(
             ui,
             egui::vec2(size, size + text_height),
@@ -2004,7 +2252,7 @@ impl App {
         let p = card.painter();
         p.galley(text_rect.min, title_line.clone(), TEXT);
         p.galley(
-            text_rect.min + egui::vec2(0.0, title_line.size().y),
+            text_rect.min + egui::vec2(0.0, title_line.size().y + 2.0),
             second_line,
             TEXT_WEAK,
         );
@@ -2012,7 +2260,8 @@ impl App {
         let hover = ui.ctx().animate_bool_with_time(tile_id.with("fade"), hover, 0.12);
         let mut action = TileAction::None;
         if hover > 0.01 {
-            p.rect_filled(cover.rect, RADIUS_L, TEXT.gamma_multiply(0.22 * hover));
+            p.rect_filled(cover.rect, RADIUS_M, egui::Color32::from_black_alpha((70.0 * hover) as u8));
+            p.rect_stroke(cover.rect, RADIUS_M, stroke(1.5, accent_tint(hover)), egui::StrokeKind::Outside);
             if playable {
                 let button = COVER_PLAY * (0.8 + 0.2 * hover);
                 let inset = egui::vec2(SPACE_M + button / 2.0, SPACE_M + button / 2.0);
@@ -2045,8 +2294,16 @@ impl App {
 impl eframe::App for App {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.pump(ctx);
+        let before = self.playback;
         self.playback = Playback::of(&self.player, self.stream_pending);
+        // The track ran out on its own: carry on with the queue.
+        if before.active && !self.playback.active && !self.stream_pending && self.now_playing.is_some() {
+            self.skip(ctx, 1);
+        }
         self.draw(ctx);
+        if self.playback.playing {
+            ctx.request_repaint_after(std::time::Duration::from_millis(500));
+        }
     }
 }
 

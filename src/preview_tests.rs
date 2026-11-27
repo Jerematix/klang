@@ -136,17 +136,25 @@ fn cover_png(seed: u32) -> Vec<u8> {
     };
     let hue = (seed * 53) % 360;
     let (dark, light) = (hsv(hue as f32, 0.6, 0.28), hsv(((hue + 45) % 360) as f32, 0.75, 0.92));
+    // Three motifs so the grid reads like a real, varied library.
     let image = RgbImage::from_fn(size, size, |x, y| {
         let (u, v) = (x as f32 / size as f32, y as f32 / size as f32);
-        let disc = ((u - 0.62) * 1.0).powi(2) + (v - 0.36).powi(2) < 0.05;
-        let band = (0.78..0.84).contains(&v);
-        let t = if disc { 0.85 } else { u * 0.7 + v * 0.3 };
+        let t = match seed % 3 {
+            0 => {
+                let disc = (u - 0.62).powi(2) + (v - 0.36).powi(2) < 0.05;
+                if disc { 0.9 } else { u * 0.7 + v * 0.3 }
+            }
+            1 => {
+                let r = ((u - 0.5).powi(2) + (v - 0.55).powi(2)).sqrt();
+                if ((r * 14.0) as u32).is_multiple_of(2) && r < 0.42 { 0.85 } else { 0.15 + v * 0.3 }
+            }
+            _ => {
+                let stripe = (((v + u * 0.25) * 9.0) as u32).is_multiple_of(3);
+                if stripe { 0.9 } else { 0.2 + u * 0.4 }
+            }
+        };
         let mix = |k: usize| (dark[k] as f32 * (1.0 - t) + light[k] as f32 * t) as u8;
-        let mut px = [mix(0), mix(1), mix(2)];
-        if band {
-            px = [px[0] / 3, px[1] / 3, px[2] / 3];
-        }
-        Rgb(px)
+        Rgb([mix(0), mix(1), mix(2)])
     });
     let mut out = std::io::Cursor::new(Vec::new());
     image.write_to(&mut out, ImageFormat::Png).unwrap();
@@ -171,14 +179,18 @@ impl Shot {
             search: String::new(),
             search_hit: SearchHit::default(),
             now_playing: None,
+            queue: Vec::new(),
             textures: HashMap::new(),
+            tints: HashMap::new(),
             pending_covers: HashSet::new(),
+            failed_covers: HashSet::new(),
             tx,
             rx,
             player: Player::spawn(),
             loading: 0,
             status: None,
             login_error: None,
+            show_gateway: false,
             ready: Ready {
                 albums: true,
                 artists: true,
@@ -237,12 +249,30 @@ impl Shot {
             self.app.pump(ctx);
             self.app.playback = Playback::of(&self.app.player, self.app.stream_pending);
             self.app.playback.playing = self.playing.unwrap_or(false);
+            if self.playing.is_some() {
+                self.app.playback.active = true;
+                self.app.playback.elapsed = 83;
+            }
             self.app.playback.loading = self.loading;
             self.app.draw(ctx);
         });
-        for (id, image) in output.textures_delta.set {
-            let egui::ImageData::Color(image) = image.image;
-            self.textures.insert(id, (*image).clone());
+        for (id, delta) in output.textures_delta.set {
+            let egui::ImageData::Color(image) = delta.image;
+            match (delta.pos, self.textures.get_mut(&id)) {
+                // A partial update, e.g. new glyphs in the font atlas: patch it in.
+                (Some([x, y]), Some(texture)) => {
+                    let width = texture.size[0];
+                    for row in 0..image.size[1] {
+                        for column in 0..image.size[0] {
+                            texture.pixels[(y + row) * width + x + column] =
+                                image.pixels[row * image.size[0] + column];
+                        }
+                    }
+                }
+                _ => {
+                    self.textures.insert(id, (*image).clone());
+                }
+            }
         }
         self.ctx.tessellate(output.shapes, self.ctx.pixels_per_point())
     }
@@ -397,8 +427,11 @@ impl Shot {
         app.search.clear();
         app.search_hit = SearchHit::default();
         app.now_playing = None;
+        app.queue.clear();
         app.textures.clear();
+        app.tints.clear();
         app.pending_covers.clear();
+        app.failed_covers.clear();
         app.status = None;
         app.login_error = None;
         app.loading = 0;
@@ -516,6 +549,7 @@ fn preview_tracks() {
     shot.app.album = Some(library()[0].clone());
     shot.app.songs = tracks();
     shot.app.now_playing = Some(tracks()[2].clone());
+    shot.app.queue = tracks();
     shot.playing = Some(true);
     shot.shot("12-album-view", Some(egui::pos2(500.0, 430.0)));
 
@@ -566,13 +600,14 @@ fn preview_search_and_status() {
         songs: tracks(),
     };
     shot.app.now_playing = Some(tracks()[1].clone());
+    shot.app.queue = tracks();
     shot.playing = Some(true);
     shot.shot("18-search-results", Some(egui::pos2(600.0, 560.0)));
 
     shot.scene(FULL);
     shot.covers(&ids(&album_ids(&library())));
     shot.app.albums = library();
-    shot.app.status = Some("getCoverArt: HTTP 404 Not Found".into());
+    shot.app.status = Some("getAlbumList2: HTTP 502 Bad Gateway".into());
     shot.app.loading = 3;
     shot.shot("19-status-error", None);
 
@@ -580,6 +615,7 @@ fn preview_search_and_status() {
     shot.covers(&ids(&album_ids(&library())));
     shot.app.albums = library();
     shot.app.now_playing = Some(tracks()[6].clone());
+    shot.app.queue = tracks();
     shot.app.stream_pending = true;
     shot.loading = true;
     shot.shot("20-min-loading-song", None);

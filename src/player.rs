@@ -2,20 +2,24 @@
 //! stream lives here and the UI only sends it bytes.
 
 use std::io::Cursor;
-use std::sync::mpsc::{channel, Receiver, Sender};
+use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};
 use std::thread;
+use std::time::Duration;
 
 pub enum Command {
     Play(Vec<u8>),
     Toggle,
-    Stop,
+    /// Jump to this many seconds into the track.
+    Seek(u64),
 }
 
 #[derive(Clone, Copy, Default)]
 pub struct PlayerState {
     pub active: bool,
     pub paused: bool,
+    /// Seconds into the current track.
+    pub elapsed: u64,
 }
 
 pub struct Player {
@@ -37,7 +41,23 @@ impl Player {
             };
             let mut sink = rodio::Sink::connect_new(stream.mixer());
 
-            for command in rx {
+            loop {
+                // Wake up a few times a second so the elapsed time stays current.
+                let command = match rx.recv_timeout(Duration::from_millis(250)) {
+                    Ok(command) => command,
+                    Err(RecvTimeoutError::Timeout) => {
+                        let mut state = shared.lock().unwrap();
+                        if state.active {
+                            state.elapsed = sink.get_pos().as_secs();
+                            if sink.empty() {
+                                state.active = false;
+                                state.paused = false;
+                            }
+                        }
+                        continue;
+                    }
+                    Err(RecvTimeoutError::Disconnected) => break,
+                };
                 match command {
                     Command::Play(bytes) => {
                         sink.stop();
@@ -49,6 +69,7 @@ impl Player {
                                 let mut state = shared.lock().unwrap();
                                 state.active = true;
                                 state.paused = false;
+                                state.elapsed = 0;
                             }
                             Err(error) => eprintln!("decode failed: {error}"),
                         }
@@ -63,11 +84,10 @@ impl Player {
                             state.paused = true;
                         }
                     }
-                    Command::Stop => {
-                        sink.stop();
-                        let mut state = shared.lock().unwrap();
-                        state.active = false;
-                        state.paused = false;
+                    Command::Seek(seconds) => {
+                        if sink.try_seek(Duration::from_secs(seconds)).is_ok() {
+                            shared.lock().unwrap().elapsed = seconds;
+                        }
                     }
                 }
             }
@@ -84,8 +104,8 @@ impl Player {
         let _ = self.tx.send(Command::Toggle);
     }
 
-    pub fn stop(&self) {
-        let _ = self.tx.send(Command::Stop);
+    pub fn seek(&self, seconds: u64) {
+        let _ = self.tx.send(Command::Seek(seconds));
     }
 
     pub fn state(&self) -> PlayerState {

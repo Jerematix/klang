@@ -12,6 +12,8 @@ them. klang sends the proxy's headers itself.
 
 - Library browsing: albums (grid with covers), artists, playlists, search
 - Album and playlist views with track numbers, duration and one-click play
+- Queue: playing from a list keeps the list; previous/next, auto-advance at
+  the end of a track, click on the progress line to seek
 - Cover art, loaded lazily and cached as GPU textures
 - Plays MP3, FLAC, Ogg/Vorbis, WAV and AAC (Symphonia via rodio)
 - **Two auth layers**, because self-hosted servers usually sit behind a proxy:
@@ -19,6 +21,12 @@ them. klang sends the proxy's headers itself.
   - an optional static header (`X-Api-Key`) and/or HTTP Basic for the proxy
 - Settings stored in `~/Library/Application Support/klang/settings.json`
 - All network and audio work on background threads; the UI never blocks
+
+## Fonts
+
+The UI is set in [Inter](https://rsms.me/inter/) (regular and semibold, Latin
+subsets), embedded from `assets/fonts/` under the SIL Open Font License
+(`assets/fonts/OFL.txt`).
 
 ## Build
 
