@@ -30,6 +30,8 @@ pub struct Settings {
     /// and a long-lived token.
     pub speakers_url: String,
     pub speakers_token: String,
+    /// Headers for Music Assistant's gate; when none are set, the server's go along.
+    pub speakers_headers: Vec<Header>,
     /// Offer what the library lacks from the catalogue, fetched to the server
     /// (Lidarr for the album, the importer for the song right away).
     pub downloads: bool,

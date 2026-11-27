@@ -1500,6 +1500,44 @@ fn login_input(ui: &mut egui::Ui, value: &mut String, secret: bool, hint: &str) 
     response.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter))
 }
 
+/// Header rows (name and value, a × to remove, "+ Header hinzufügen"), for
+/// the gate in front of a server. `offer_row` puts an empty row up when there
+/// is none. Returns `true` when Enter was pressed in a field.
+fn header_editor(ui: &mut egui::Ui, headers: &mut Vec<Header>, caption: &str, offer_row: bool) -> bool {
+    let mut submit = false;
+    if offer_row && headers.is_empty() {
+        headers.push(Header::default());
+    }
+    ui.add(egui::Label::new(egui::RichText::new(caption).size(TEXT_SMALL).color(TEXT_WEAK)));
+    let mut remove = None;
+    let rows = headers.len();
+    for (index, header) in headers.iter_mut().enumerate() {
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = SPACE_S;
+            let full = ui.available_width() - CONTROL - SPACE_S * 2.0;
+            let name_width = (full * 0.4).floor();
+            ui.allocate_ui(egui::vec2(name_width, CONTROL), |ui| {
+                submit |= login_input(ui, &mut header.name, false, "X-Api-Key");
+            });
+            ui.allocate_ui(egui::vec2(full - name_width, CONTROL), |ui| {
+                submit |= login_input(ui, &mut header.value, true, "Wert");
+            });
+            // The last empty row has nothing to remove.
+            let removable = rows > 1 || !header.name.is_empty() || !header.value.is_empty();
+            if removable && icon_button(ui, Icon::Close, "Header entfernen").clicked() {
+                remove = Some(index);
+            }
+        });
+    }
+    if let Some(index) = remove {
+        headers.remove(index);
+    }
+    if quiet_link(ui, "+ Header hinzufügen").clicked() {
+        headers.push(Header::default());
+    }
+    submit
+}
+
 /// A caption over a full-width text field, one block of the login form.
 fn login_field(ui: &mut egui::Ui, label: &str, value: &mut String, secret: bool, hint: &str) -> bool {
     ui.add(egui::Label::new(
@@ -2753,39 +2791,7 @@ impl App {
         }
         if open {
             ui.add_space(SPACE_XS);
-            // Any number of headers; an empty form offers one, named like the usual key.
-            if headers.is_empty() {
-                headers.push(Header::default());
-            }
-            ui.add(egui::Label::new(
-                egui::RichText::new("Header").size(TEXT_SMALL).color(TEXT_WEAK),
-            ));
-            let mut remove = None;
-            let rows = headers.len();
-            for (index, header) in headers.iter_mut().enumerate() {
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = SPACE_S;
-                    let full = ui.available_width() - CONTROL - SPACE_S * 2.0;
-                    let name_width = (full * 0.4).floor();
-                    ui.allocate_ui(egui::vec2(name_width, CONTROL), |ui| {
-                        submit |= login_input(ui, &mut header.name, false, "X-Api-Key");
-                    });
-                    ui.allocate_ui(egui::vec2(full - name_width, CONTROL), |ui| {
-                        submit |= login_input(ui, &mut header.value, true, "Wert");
-                    });
-                    // The last empty row has nothing to remove.
-                    let removable = rows > 1 || !header.name.is_empty() || !header.value.is_empty();
-                    if removable && icon_button(ui, Icon::Close, "Header entfernen").clicked() {
-                        remove = Some(index);
-                    }
-                });
-            }
-            if let Some(index) = remove {
-                headers.remove(index);
-            }
-            if quiet_link(ui, "+ Header hinzufügen").clicked() {
-                headers.push(Header::default());
-            }
+            submit |= header_editor(ui, headers, "Header", true);
             ui.add_space(SPACE_S);
             ui.columns(2, |halves| {
                 submit |= login_field(&mut halves[0], "Basic-Auth-Benutzer", basic_user, false, "");
@@ -3142,6 +3148,7 @@ impl App {
                     ui.add(egui::Label::new(egui::RichText::new("Lautsprecher (Music Assistant)").size(TEXT_SMALL).color(TEXT_WEAK)));
                     login_field(ui, "Adresse", &mut self.settings.speakers_url, false, "https://music-assistant.…");
                     login_field(ui, "Token", &mut self.settings.speakers_token, true, "");
+                    header_editor(ui, &mut self.settings.speakers_headers, "Header (optional, sonst die des Servers)", false);
                     if quiet_link(ui, "Speichern").clicked() {
                         self.save_settings();
                         self.speakers = None;
@@ -3237,13 +3244,14 @@ impl App {
                             ui.add_space(SPACE_S);
                             ui.add(egui::Label::new(
                                 egui::RichText::new(
-                                    "Lautsprecher wie Alexa kommen über Music Assistant. Es geht durch dasselbe Gateway wie der Server (die Header oben gelten mit); dazu kommt ein Token aus Music Assistant → Einstellungen → Profil → Tokens:",
+                                    "Lautsprecher wie Alexa kommen über Music Assistant. Dazu ein Token aus Music Assistant › Einstellungen › Profil › Tokens. Ohne eigene Header gehen die des Servers mit.",
                                 )
                                 .size(TEXT_SMALL)
                                 .color(TEXT_WEAK),
                             ).wrap());
                             login_field(ui, "Music Assistant", &mut self.settings.speakers_url, false, "https://music-assistant.…");
                             login_field(ui, "Token", &mut self.settings.speakers_token, true, "");
+                            header_editor(ui, &mut self.settings.speakers_headers, "Header (optional)", false);
                             if accent_button(ui, None, "Verbinden", ui.available_width()).clicked() {
                                 self.save_settings();
                                 self.load_speakers();

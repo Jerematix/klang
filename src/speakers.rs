@@ -30,8 +30,12 @@ impl MusicAssistant {
         Self {
             url: settings.speakers_url.trim().trim_end_matches('/').to_owned(),
             token: settings.speakers_token.trim().to_owned(),
-            headers: settings
-                .headers
+            // Its own headers if it has any, else the music server's (often the same gate).
+            headers: if settings.speakers_headers.iter().any(|h| !h.value.is_empty()) {
+                &settings.speakers_headers
+            } else {
+                &settings.headers
+            }
                 .iter()
                 .filter(|h| !h.name.trim().is_empty() && !h.value.is_empty())
                 .map(|h| (h.name.trim().to_owned(), h.value.trim().to_owned()))
