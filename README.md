@@ -27,8 +27,17 @@ cargo build --release
 ./target/release/klang
 ```
 
-macOS: the binary is unsigned; `xattr -cr target/release/klang` if Gatekeeper
+macOS app bundle (double-clickable):
+
+```bash
+./scripts/make-app.sh            # -> /Applications/klang.app
+```
+
+The bundle is unsigned; `xattr -cr /Applications/klang.app` if Gatekeeper
 complains.
+
+`cargo test` renders the real UI headlessly into `target/preview/*.png`, which
+is how layout changes get checked without opening a window.
 
 ## Connect
 

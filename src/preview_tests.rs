@@ -1,0 +1,586 @@
+//! Headless preview harness: `cargo test` renders the real UI into PNGs.
+//!
+//! Runs real frames through `egui::Context::run` (no window, no GPU, no
+//! network) and rasterizes the tessellated triangles into PNGs under
+//! target/preview so the layout can be inspected.
+
+use super::*;
+
+type Textures = HashMap<egui::TextureId, egui::ColorImage>;
+
+struct Shot {
+    ctx: egui::Context,
+    app: App,
+    textures: Textures,
+    time: f64,
+    size: egui::Vec2,
+    /// Player states the real audio thread cannot be put into from a test.
+    playing: Option<bool>,
+    loading: bool,
+}
+
+fn album(id: &str, name: &str, artist: &str, year: i64) -> Album {
+    Album {
+        id: id.into(),
+        name: name.into(),
+        artist: artist.into(),
+        cover_art: format!("cover-{id}"),
+        year: Some(year),
+        song_count: 11,
+    }
+}
+
+fn song(id: &str, title: &str, artist: &str, album_name: &str, track: u64, duration: u64) -> Song {
+    Song {
+        id: id.into(),
+        title: title.into(),
+        artist: artist.into(),
+        album: album_name.into(),
+        cover_art: "cover-al-1".into(),
+        duration,
+        track,
+    }
+}
+
+fn library() -> Vec<Album> {
+    [
+        ("al-1", "K.O.O.K", "Tocotronic", 1999),
+        ("al-2", "Das Land", "Die Sterne", 2002),
+        ("al-3", "III", "Moderat", 2016),
+        ("al-4", "Mute", "Apparat", 2021),
+        ("al-5", "Blau", "Kraftklub", 2014),
+        ("al-6", "Wall of Eyes", "The Smile", 2024),
+        ("al-7", "22, A Million", "Bon Iver", 2016),
+        ("al-8", "Funeral", "Arcade Fire", 2004),
+        ("al-9", "Von Dup bis Zynismus (Deluxe Edition)", "Die Fantastischen Vier", 2018),
+        ("al-10", "Ænima", "Tool", 1996),
+        ("al-11", "Schlager für Fortgeschrittene", "Tocotronic", 2020),
+        ("al-12", "Lieder über Liebe", "AnnenMayKantereit", 2023),
+    ]
+    .into_iter()
+    .map(|(id, name, artist, year)| album(id, name, artist, year))
+    .collect()
+}
+
+fn tracks() -> Vec<Song> {
+    [
+        ("s-1", "Ich habe geträumt, ich war wach", 262),
+        ("s-2", "K.O.O.K", 301),
+        ("s-3", "Let There Be Snow", 214),
+        ("s-4", "Free Hospital", 277),
+        ("s-5", "Zurück ohne Antwort", 233),
+        ("s-6", "Am Bunker von Larochelle", 188),
+        ("s-7", "Papatya feat. Ælita, Tamara & Alice", 245),
+        ("s-8", "Sonne", 312),
+    ]
+    .into_iter()
+    .enumerate()
+    .map(|(index, (id, title, duration))| song(id, title, "Tocotronic", "K.O.O.K", index as u64 + 1, duration))
+    .collect()
+}
+
+fn artists() -> Vec<Artist> {
+    [
+        ("a-1", "Tocotronic", 14),
+        ("a-2", "Die Sterne", 9),
+        ("a-3", "Moderat", 3),
+        ("a-4", "Apparat", 7),
+        ("a-5", "Kraftklub", 6),
+        ("a-6", "The Smile", 2),
+        ("a-7", "Bon Iver", 1),
+        ("a-8", "Arcade Fire", 8),
+        ("a-9", "Die Fantastischen Vier", 17),
+        ("a-10", "Tool", 5),
+        ("a-11", "AnnenMayKantereit", 6),
+        ("a-12", "Nilüfer Yanya", 4),
+        ("a-13", "Édith Piaf", 22),
+    ]
+    .into_iter()
+    .map(|(id, name, count)| Artist { id: id.into(), name: name.into(), album_count: count })
+    .collect()
+}
+
+fn playlists() -> Vec<Playlist> {
+    [
+        ("p-1", "Fahrrad", 42),
+        ("p-2", "Küche & Sonntag", 118),
+        ("p-3", "Nachts wach", 27),
+        ("p-4", "Zum Aufräumen", 9),
+        ("p-5", "Regen in Hamburg", 63),
+    ]
+    .into_iter()
+    .map(|(id, name, count)| Playlist {
+        id: id.into(),
+        name: name.into(),
+        song_count: count,
+        cover_art: format!("cover-{id}"),
+    })
+    .collect()
+}
+
+/// A synthetic cover: two-tone gradient with a disc, hue from the seed.
+fn cover_png(seed: u32) -> Vec<u8> {
+    use image::{ImageFormat, Rgb, RgbImage};
+    let size = 400u32;
+    let hsv = |h: f32, s: f32, v: f32| -> [u8; 3] {
+        let (c, x, m) = (v * s, v * s * (1.0 - (h / 60.0 % 2.0 - 1.0).abs()), v - v * s);
+        let (r, g, b) = match h as u32 / 60 {
+            0 => (c, x, 0.0),
+            1 => (x, c, 0.0),
+            2 => (0.0, c, x),
+            3 => (0.0, x, c),
+            4 => (x, 0.0, c),
+            _ => (c, 0.0, x),
+        };
+        [((r + m) * 255.0) as u8, ((g + m) * 255.0) as u8, ((b + m) * 255.0) as u8]
+    };
+    let hue = (seed * 53) % 360;
+    let (dark, light) = (hsv(hue as f32, 0.6, 0.28), hsv(((hue + 45) % 360) as f32, 0.75, 0.92));
+    let image = RgbImage::from_fn(size, size, |x, y| {
+        let (u, v) = (x as f32 / size as f32, y as f32 / size as f32);
+        let disc = ((u - 0.62) * 1.0).powi(2) + (v - 0.36).powi(2) < 0.05;
+        let band = (0.78..0.84).contains(&v);
+        let t = if disc { 0.85 } else { u * 0.7 + v * 0.3 };
+        let mix = |k: usize| (dark[k] as f32 * (1.0 - t) + light[k] as f32 * t) as u8;
+        let mut px = [mix(0), mix(1), mix(2)];
+        if band {
+            px = [px[0] / 3, px[1] / 3, px[2] / 3];
+        }
+        Rgb(px)
+    });
+    let mut out = std::io::Cursor::new(Vec::new());
+    image.write_to(&mut out, ImageFormat::Png).unwrap();
+    out.into_inner()
+}
+
+impl Shot {
+    fn new(size: egui::Vec2) -> Self {
+        let ctx = egui::Context::default();
+        ctx.set_pixels_per_point(2.0);
+        let (tx, rx) = channel();
+        let app = App {
+            settings: Settings::default(),
+            logged_in: true,
+            client: Some(Arc::new(Client::new(Settings::default()).unwrap())),
+            view: View::Albums,
+            artists: Vec::new(),
+            albums: Vec::new(),
+            album: None,
+            songs: Vec::new(),
+            playlists: Vec::new(),
+            search: String::new(),
+            search_hit: SearchHit::default(),
+            now_playing: None,
+            textures: HashMap::new(),
+            pending_covers: HashSet::new(),
+            tx,
+            rx,
+            player: Player::spawn(),
+            loading: 0,
+            status: None,
+            login_error: None,
+            ready: Ready {
+                albums: true,
+                artists: true,
+                playlists: true,
+                songs: true,
+                search: true,
+            },
+            stream_pending: false,
+            autoplay: None,
+            playback: Playback::default(),
+        };
+        Self {
+            ctx,
+            app,
+            textures: HashMap::new(),
+            time: 10.0,
+            size,
+            playing: None,
+            loading: false,
+        }
+    }
+
+    /// Feed covers through the real message path so the decode + texture code runs.
+    fn covers(&mut self, ids: &[&str]) {
+        for (index, id) in ids.iter().enumerate() {
+            let _ = self.app.tx.send(Msg::Cover((*id).to_owned(), cover_png(index as u32 + 1)));
+        }
+    }
+
+    fn frame(&mut self, pointer: Option<egui::Pos2>, click: Option<egui::Pos2>) -> Vec<egui::ClippedPrimitive> {
+        let mut input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::default(), self.size)),
+            time: Some(self.time),
+            ..Default::default()
+        };
+        self.time += 0.05;
+        if let Some(p) = pointer {
+            input.events.push(egui::Event::PointerMoved(p));
+        }
+        if let Some(p) = click {
+            input.events.push(egui::Event::PointerMoved(p));
+            input.events.push(egui::Event::PointerButton {
+                pos: p,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: Default::default(),
+            });
+            input.events.push(egui::Event::PointerButton {
+                pos: p,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: Default::default(),
+            });
+        }
+        let output = self.ctx.run(input, |ctx| {
+            self.app.pump(ctx);
+            self.app.playback = Playback::of(&self.app.player, self.app.stream_pending);
+            self.app.playback.playing = self.playing.unwrap_or(false);
+            self.app.playback.loading = self.loading;
+            self.app.draw(ctx);
+        });
+        for (id, image) in output.textures_delta.set {
+            let egui::ImageData::Color(image) = image.image;
+            self.textures.insert(id, (*image).clone());
+        }
+        self.ctx.tessellate(output.shapes, self.ctx.pixels_per_point())
+    }
+
+    /// Raw texel as 0..1, the way the shader samples an sRGB-unaware texture.
+    fn sample(texture: &egui::ColorImage, uv: egui::Pos2, nearest: bool) -> [f32; 4] {
+        let (w, h) = (texture.size[0] as i32, texture.size[1] as i32);
+        let texel = |x: i32, y: i32| {
+            let x = x.clamp(0, w - 1) as usize;
+            let y = y.clamp(0, h - 1) as usize;
+            let c = texture.pixels[y * w as usize + x].to_array();
+            std::array::from_fn(|k| c[k] as f32 / 255.0)
+        };
+        let (x, y) = (uv.x * w as f32 - 0.5, uv.y * h as f32 - 0.5);
+        if nearest {
+            return texel((x + 0.5).floor() as i32, (y + 0.5).floor() as i32);
+        }
+        let (x0, y0) = (x.floor(), y.floor());
+        let (fx, fy) = (x - x0, y - y0);
+        let (t00, t10) = (texel(x0 as i32, y0 as i32), texel(x0 as i32 + 1, y0 as i32));
+        let (t01, t11) = (texel(x0 as i32, y0 as i32 + 1), texel(x0 as i32 + 1, y0 as i32 + 1));
+        std::array::from_fn(|k| {
+            (t00[k] * (1.0 - fx) + t10[k] * fx) * (1.0 - fy)
+                + (t01[k] * (1.0 - fx) + t11[k] * fx) * fy
+        })
+    }
+
+    fn to_linear(x: f32) -> f32 {
+        if x <= 0.04045 {
+            x / 12.92
+        } else {
+            ((x + 0.055) / 1.055).powf(2.4)
+        }
+    }
+
+    fn to_srgb(x: f32) -> f32 {
+        let x = x.clamp(0.0, 1.0);
+        if x <= 0.003_130_8 {
+            x * 12.92
+        } else {
+            1.055 * x.powf(1.0 / 2.4) - 0.055
+        }
+    }
+
+    /// Mirrors the glow pipeline: tint * texel in gamma space, then the sRGB
+    /// framebuffer linearizes and blends premultiplied, in linear light.
+    fn paint(&self, primitives: &[egui::ClippedPrimitive], name: &str) {
+        let scale = self.ctx.pixels_per_point();
+        let (w, h) = ((self.size.x * scale) as usize, (self.size.y * scale) as usize);
+        let mut canvas = vec![[0.0f32; 4]; w * h];
+        for px in &mut canvas {
+            px[3] = 1.0;
+        }
+        let screen = egui::Rect::from_min_size(egui::Pos2::default(), self.size);
+        let mut triangles = 0usize;
+        for prim in primitives {
+            let egui::epaint::Primitive::Mesh(mesh) = &prim.primitive else { continue };
+            let Some(texture) = self.textures.get(&mesh.texture_id) else { continue };
+            let font = mesh.texture_id == egui::TextureId::Managed(0);
+            let clip = prim.clip_rect.intersect(screen);
+            for triangle in mesh.triangles() {
+                triangles += 1;
+                let [a, b, c] = triangle.map(|i| mesh.vertices[i as usize]);
+                let (ax, ay) = (a.pos.x, a.pos.y);
+                let (bx, by) = (b.pos.x, b.pos.y);
+                let (cx, cy) = (c.pos.x, c.pos.y);
+                let area = (bx - ax) * (cy - ay) - (by - ay) * (cx - ax);
+                if area.abs() < 1e-9 {
+                    continue;
+                }
+                let inv = 1.0 / area;
+                let x_min = ax.min(bx).min(cx).max(clip.left()).max(0.0);
+                let x_max = ax.max(bx).max(cx).min(clip.right()).min(self.size.x);
+                let y_min = ay.min(by).min(cy).max(clip.top()).max(0.0);
+                let y_max = ay.max(by).max(cy).min(clip.bottom()).min(self.size.y);
+                let i0 = (x_min * scale).floor() as usize;
+                let i1 = ((x_max * scale).ceil() as usize).min(w);
+                let j0 = (y_min * scale).floor() as usize;
+                let j1 = ((y_max * scale).ceil() as usize).min(h);
+                let tint = [a.color, b.color, c.color].map(|color| {
+                    let c = color.to_array();
+                    std::array::from_fn::<f32, 4, _>(|k| c[k] as f32 / 255.0)
+                });
+                let (ta, tb, tc) = (tint[0], tint[1], tint[2]);
+                for j in j0..j1 {
+                    let py = (j as f32 + 0.5) / scale;
+                    for i in i0..i1 {
+                        let px = (i as f32 + 0.5) / scale;
+                        let wa = ((bx - px) * (cy - py) - (by - py) * (cx - px)) * inv;
+                        let wb = ((cx - px) * (ay - py) - (cy - py) * (ax - px)) * inv;
+                        let wc = 1.0 - wa - wb;
+                        if wa < -0.001 || wb < -0.001 || wc < -0.001 {
+                            continue;
+                        }
+                        let uv = egui::pos2(
+                            wa * a.uv.x + wb * b.uv.x + wc * c.uv.x,
+                            wa * a.uv.y + wb * b.uv.y + wc * c.uv.y,
+                        );
+                        let texel = Self::sample(texture, uv, font);
+                        let frag = std::array::from_fn::<f32, 4, _>(|k| {
+                            (wa * ta[k] + wb * tb[k] + wc * tc[k]) * texel[k]
+                        });
+                        let mut src = [0.0; 4];
+                        for k in 0..3 {
+                            src[k] = Self::to_linear(frag[k]);
+                        }
+                        src[3] = frag[3];
+                        let keep = 1.0 - src[3];
+                        let dst = &mut canvas[j * w + i];
+                        for k in 0..4 {
+                            dst[k] = src[k] + dst[k] * keep;
+                        }
+                    }
+                }
+            }
+        }
+        let image = image::RgbaImage::from_fn(w as u32, h as u32, |x, y| {
+            let c = canvas[y as usize * w + x as usize];
+            // The backend dithers by default (eframe `NativeOptions::dithering`);
+            // without it a software render shows banding the GPU never produces.
+            let (nx, ny) = (x as f32, y as f32);
+            let noise = (52.9829189 * ((0.06711056 * nx + 0.00583715 * ny).fract())).fract();
+            let dither = (noise - 0.5) * 0.95 / 255.0;
+            let channel = |v: f32| ((Self::to_srgb(v) + dither) * 255.0 + 0.5) as u8;
+            image::Rgba([channel(c[0]), channel(c[1]), channel(c[2]), 255])
+        });
+        std::fs::create_dir_all("target/preview").unwrap();
+        image.save(format!("target/preview/{name}.png")).unwrap();
+        eprintln!("preview {name}: {triangles} triangles");
+    }
+}
+
+const FULL: egui::Vec2 = egui::vec2(1180.0, 760.0);
+const MIN: egui::Vec2 = egui::vec2(820.0, 560.0);
+
+impl Shot {
+    /// A clean screen with the app logged in and every list answered.
+    fn scene(&mut self, size: egui::Vec2) -> &mut App {
+        self.ctx = egui::Context::default();
+        install_style(&self.ctx);
+        self.ctx.set_pixels_per_point(2.0);
+        self.textures.clear();
+        self.size = size;
+        let app = &mut self.app;
+        app.view = View::Albums;
+        app.logged_in = true;
+        app.artists.clear();
+        app.albums.clear();
+        app.album = None;
+        app.songs.clear();
+        app.playlists.clear();
+        app.search.clear();
+        app.search_hit = SearchHit::default();
+        app.now_playing = None;
+        app.textures.clear();
+        app.pending_covers.clear();
+        app.status = None;
+        app.login_error = None;
+        app.loading = 0;
+        app.stream_pending = false;
+        app.autoplay = None;
+        app.playback = Playback::default();
+        app.ready = Ready::SETTLED;
+        self.playing = None;
+        self.loading = false;
+        app
+    }
+
+    /// Covers that should stay "still loading": no request is ever spawned for them.
+    fn pending(&mut self, ids: &[&str]) {
+        for id in ids {
+            self.app.pending_covers.insert((*id).to_owned());
+        }
+    }
+
+    /// Warm up, let hover animations settle, then rasterize the last frame.
+    fn shot(&mut self, name: &str, pointer: Option<egui::Pos2>) {
+        let status = self.app.status.clone();
+        for _ in 0..15 {
+            let _ = self.frame(pointer, None);
+            // The fixture must be self-contained: nothing may reach the network layer.
+            assert_eq!(self.app.status, status, "{name}: a message arrived while drawing");
+            assert_eq!(self.app.loading, 0, "{name}: a request was spawned");
+        }
+        let primitives = self.frame(pointer, None);
+        self.paint(&primitives, name);
+    }
+}
+
+fn ids(items: &[String]) -> Vec<&str> {
+    items.iter().map(String::as_str).collect()
+}
+
+fn album_ids(albums: &[Album]) -> Vec<String> {
+    albums.iter().map(|album| album.cover_art.clone()).collect()
+}
+
+fn playlist_ids(playlists: &[Playlist]) -> Vec<String> {
+    playlists.iter().map(|playlist| playlist.cover_art.clone()).collect()
+}
+
+#[test]
+fn preview_login_and_albums() {
+    let mut shot = Shot::new(FULL);
+    shot.scene(FULL).logged_in = false;
+    shot.shot("01-login", None);
+
+    let app = shot.scene(MIN);
+    app.logged_in = false;
+    app.login_error =
+        Some("ping: Wrong username or password. Bitte Server, Benutzer und Passwort prüfen.".to_owned());
+    shot.shot("02-login-error-min", None);
+
+    shot.scene(FULL).ready.albums = false;
+    shot.shot("03-albums-loading", None);
+    shot.scene(FULL);
+    shot.shot("04-albums-empty", None);
+
+    let all = library();
+    let (cached, loading) = all.split_at(7);
+    shot.scene(FULL);
+    shot.covers(&ids(&album_ids(cached)));
+    shot.pending(&ids(&album_ids(loading)));
+    shot.app.albums = all.clone();
+    shot.shot("05-albums", None);
+    shot.shot("06-albums-hover", Some(egui::pos2(300.0, 200.0)));
+    shot.shot("06b-albums-hover-play", Some(egui::pos2(384.0, 264.0)));
+
+    shot.scene(MIN);
+    shot.covers(&ids(&album_ids(&all)));
+    shot.app.albums = all.clone();
+    shot.shot("07-albums-min", None);
+}
+
+#[test]
+fn preview_browse() {
+    let mut shot = Shot::new(FULL);
+    shot.scene(FULL).artists = artists();
+    shot.app.view = View::Artists;
+    shot.shot("08-artists", Some(egui::pos2(300.0, 200.0)));
+
+    shot.scene(FULL);
+    let playlists = playlists();
+    shot.covers(&ids(&playlist_ids(&playlists[..3])));
+    shot.pending(&ids(&playlist_ids(&playlists[3..])));
+    shot.app.playlists = playlists;
+    shot.app.view = View::Playlists;
+    shot.shot("09-playlists", None);
+
+    shot.scene(FULL);
+    shot.app.artists = artists();
+    shot.app.view = View::ArtistAlbums { id: "a-1".into(), name: "Tocotronic".into() };
+    let albums = library()[..4].to_vec();
+    shot.covers(&ids(&album_ids(&albums)));
+    shot.app.albums = albums;
+    shot.shot("10-artist-albums", None);
+
+    shot.scene(MIN);
+    shot.app.view = View::ArtistAlbums { id: "a-13".into(), name: "Édith Piaf".into() };
+    shot.app.ready.albums = false;
+    shot.shot("11-artist-loading-min", None);
+}
+
+#[test]
+fn preview_tracks() {
+    let mut shot = Shot::new(FULL);
+    shot.scene(FULL);
+    shot.covers(&ids(&album_ids(&library())));
+    shot.app.albums = library();
+    shot.app.view = View::Album { id: "al-1".into() };
+    shot.app.album = Some(library()[0].clone());
+    shot.app.songs = tracks();
+    shot.app.now_playing = Some(tracks()[2].clone());
+    shot.playing = Some(true);
+    shot.shot("12-album-view", Some(egui::pos2(500.0, 430.0)));
+
+    shot.scene(FULL);
+    shot.pending(&["cover-p-1"]);
+    shot.app.view = View::Playlist { id: "p-1".into(), name: "Fahrrad".into() };
+    shot.app.ready.songs = false;
+    shot.shot("13-playlist-loading", None);
+
+    shot.scene(FULL);
+    let playlists = playlists();
+    shot.covers(&ids(&playlist_ids(&playlists)));
+    shot.app.playlists = playlists;
+    shot.app.view = View::Playlist { id: "p-2".into(), name: "Küche & Sonntag".into() };
+    shot.app.songs = tracks();
+    shot.shot("14-playlist-view", None);
+
+    shot.scene(MIN);
+    shot.covers(&ids(&album_ids(&library())));
+    shot.app.albums = library();
+    shot.app.view = View::Album { id: "al-9".into() };
+    shot.app.album = Some(library()[8].clone());
+    shot.app.songs = tracks();
+    shot.shot("15-album-view-min", Some(egui::pos2(400.0, 390.0)));
+}
+
+#[test]
+fn preview_search_and_status() {
+    let mut shot = Shot::new(FULL);
+    shot.scene(FULL);
+    shot.app.view = View::Search;
+    shot.app.ready.search = false;
+    shot.app.search = "toc".into();
+    shot.shot("16-search-loading", None);
+
+    shot.scene(FULL);
+    shot.app.view = View::Search;
+    shot.app.search = "zzz".into();
+    shot.shot("17-search-empty", None);
+
+    shot.scene(FULL);
+    shot.covers(&ids(&album_ids(&library())));
+    shot.app.search = "die".into();
+    shot.app.view = View::Search;
+    shot.app.search_hit = SearchHit {
+        artists: artists()[..2].to_vec(),
+        albums: library()[..4].to_vec(),
+        songs: tracks(),
+    };
+    shot.app.now_playing = Some(tracks()[1].clone());
+    shot.playing = Some(true);
+    shot.shot("18-search-results", Some(egui::pos2(600.0, 560.0)));
+
+    shot.scene(FULL);
+    shot.covers(&ids(&album_ids(&library())));
+    shot.app.albums = library();
+    shot.app.status = Some("getCoverArt: HTTP 404 Not Found".into());
+    shot.app.loading = 3;
+    shot.shot("19-status-error", None);
+
+    shot.scene(MIN);
+    shot.covers(&ids(&album_ids(&library())));
+    shot.app.albums = library();
+    shot.app.now_playing = Some(tracks()[6].clone());
+    shot.app.stream_pending = true;
+    shot.loading = true;
+    shot.shot("20-min-loading-song", None);
+}

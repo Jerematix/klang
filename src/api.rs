@@ -93,10 +93,6 @@ impl Client {
         Ok(Self { http, settings })
     }
 
-    pub fn settings(&self) -> &Settings {
-        &self.settings
-    }
-
     fn request(&self, endpoint: &str, extra: &[(&str, String)]) -> Result<Value, String> {
         let salt = format!("{:x}", std::process::id());
         let token = format!("{:x}", md5::compute(format!("{}{}", self.settings.password, salt)));
