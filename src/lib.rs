@@ -693,8 +693,13 @@ fn initial(name: &str) -> String {
 /// A failed request in words a listener understands; the raw text stays on hover.
 fn human_error(raw: &str) -> &'static str {
     let lower = raw.to_lowercase();
-    if lower.contains("wrong username") || lower.contains("http 401") || lower.contains("http 403") {
-        "Anmeldung abgelehnt"
+    if lower.starts_with("bitte ausfüllen") {
+        "Es fehlen Angaben"
+    } else if lower.contains("wrong username") || lower.contains("code 40") {
+        "Navidrome: Benutzer oder Passwort falsch"
+    } else if lower.contains("http 401") || lower.contains("http 403") {
+        // The gate answers before Navidrome when its header or Basic is missing.
+        "Gateway lässt nicht durch: Header (X-Api-Key) prüfen"
     } else if lower.contains("http 5") || lower.contains("connect") || lower.contains("timed out") || lower.contains("dns") {
         "Server nicht erreichbar"
     } else if lower.contains("http 404") {
@@ -1253,6 +1258,8 @@ enum Msg {
     ArtistTop(String, Vec<Song>),
     /// A request whose answer needs nothing done, e.g. a scrobble.
     Done,
+    /// The server turned the login down: back to the form, with the reason.
+    LoginFailed(String),
     /// The places played from lately.
     History(Vec<Recent>),
     /// Catalogue results for a query.
@@ -1503,7 +1510,8 @@ fn login_input(ui: &mut egui::Ui, value: &mut String, secret: bool, hint: &str) 
     let response = ui.add(
         egui::TextEdit::singleline(value)
             .password(secret)
-            .hint_text(hint)
+            // Faint, so an example never passes for something already filled in.
+            .hint_text(egui::RichText::new(hint).color(TEXT_WEAK.gamma_multiply(0.45)))
             .desired_width(width)
             .min_size(egui::vec2(width, CONTROL))
             .margin(egui::Margin::symmetric(SPACE_M as i8, 9)),
@@ -1738,6 +1746,19 @@ impl App {
     }
 
     fn connect(&mut self, ctx: &egui::Context) {
+        let missing: Vec<&str> = [
+            (self.settings.base.trim().is_empty(), "Server"),
+            (self.settings.user.trim().is_empty(), "Benutzer"),
+            (self.settings.password.is_empty(), "Passwort"),
+        ]
+        .into_iter()
+        .filter_map(|(empty, name)| empty.then_some(name))
+        .collect();
+        if !missing.is_empty() {
+            self.logged_in = false;
+            self.login_error = Some(format!("Bitte ausfüllen: {}", missing.join(", ")));
+            return;
+        }
         self.save_settings();
         match Client::new(self.settings.clone()) {
             Ok(client) => {
@@ -1747,7 +1768,7 @@ impl App {
                 // empty library, and show which server answered.
                 self.spawn(ctx, |client| match client.ping() {
                     Ok(version) => Msg::Version(version),
-                    Err(error) => Msg::Error(error),
+                    Err(error) => Msg::LoginFailed(error),
                 });
                 self.refresh(ctx);
             }
@@ -2352,6 +2373,11 @@ impl App {
                     self.ready.albums = true;
                 }
                 Msg::Done => {}
+                Msg::LoginFailed(error) => {
+                    self.logged_in = false;
+                    self.client = None;
+                    self.login_error = Some(error);
+                }
                 Msg::History(recent) => self.recent = recent,
                 Msg::Catalogue(query, hit) => {
                     if query == self.search.trim() {

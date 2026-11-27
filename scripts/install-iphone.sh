@@ -11,6 +11,9 @@ DEVICE="${1:-$(xcrun devicectl list devices 2>/dev/null | awk '/connected/ && /i
 [ -n "$DEVICE" ] || { echo "no iPhone connected"; exit 1; }
 cargo build --release --target aarch64-apple-ios --bin klang
 (cd ios && xcodegen generate >/dev/null)
+# An incremental build skips signing but still swaps in the new Rust binary,
+# which leaves an unsigned app: start from a clean bundle every time.
+rm -rf target/ios/xcode/Build/Products/Release-iphoneos/klang.app
 xcodebuild -project ios/klang.xcodeproj -scheme klang -configuration Release \
   -destination "id=$DEVICE" -derivedDataPath target/ios/xcode \
   -allowProvisioningUpdates DEVELOPMENT_TEAM="$TEAM" build | tail -1
