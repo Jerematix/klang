@@ -145,6 +145,17 @@ impl Request {
     }
 }
 
+/// A place played from lately: an album, playlist, artist or the favourites.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Recent {
+    /// "album", "playlist", "artist" or "favorites".
+    pub kind: String,
+    pub id: String,
+    pub name: String,
+    /// Texture key of its picture (a cover id or a catalogue/artist key).
+    pub cover: String,
+}
+
 /// The key a wish is filed under: artist and title, or the artist alone.
 pub fn wish_key(artist: &str, title: &str) -> String {
     format!("{}|{}", loose(artist), loose(&bare_title(title)))
@@ -620,6 +631,47 @@ impl Client {
         }
         let value: Value = response.json().map_err(|error| format!("Wünsche: {error}"))?;
         Ok(value.as_array().into_iter().flatten().map(Request::from).collect())
+    }
+
+    /// The places played from lately, newest first: kept by the server's
+    /// music-requests service, else built from Navidrome's recently played albums.
+    pub fn history(&self) -> Result<Vec<Recent>, String> {
+        let url = format!("{}/klang-requests/history", self.settings.base.trim_end_matches('/'));
+        if let Ok(response) = self.gate(self.http.get(url)).send() {
+            if response.status().is_success() {
+                if let Ok(value) = response.json::<Value>() {
+                    return Ok(value
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .map(|item| Recent {
+                            kind: text(item.get("kind")),
+                            id: text(item.get("id")),
+                            name: text(item.get("name")),
+                            cover: text(item.get("cover")),
+                        })
+                        .collect());
+                }
+            }
+        }
+        Ok(self
+            .album_list("recent", 12)?
+            .into_iter()
+            .map(|album| Recent {
+                kind: "album".into(),
+                id: album.id,
+                name: album.name,
+                cover: album.cover_art,
+            })
+            .collect())
+    }
+
+    /// Tell the server a place was played from, so it heads the history everywhere.
+    pub fn remember(&self, recent: &Recent) -> Result<(), String> {
+        let url = format!("{}/klang-requests/history", self.settings.base.trim_end_matches('/'));
+        let body = serde_json::json!({ "kind": recent.kind, "id": recent.id, "name": recent.name, "cover": recent.cover });
+        self.gate(self.http.post(url)).json(&body).send().map_err(|error| error.to_string())?;
+        Ok(())
     }
 
     /// A picture by URL, e.g. a catalogue cover.

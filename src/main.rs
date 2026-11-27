@@ -18,7 +18,7 @@ use std::sync::Arc;
 
 use api::{
     format_duration, wish_key, Album, Artist, CatalogueArtist, CatalogueHit, CatalogueTrack, Client, Header,
-    Playlist, Request, SearchHit, Settings, Song,
+    Playlist, Recent, Request, SearchHit, Settings, Song,
 };
 use player::{Download, Player};
 use speakers::{MusicAssistant, Speaker};
@@ -671,6 +671,9 @@ fn human_error(raw: &str) -> &'static str {
     }
 }
 
+/// Recent places listed in the sidebar.
+const RECENT_SHOWN: usize = 8;
+
 /// Songs under "Beliebt" on an artist page.
 const TOP_SONGS: usize = 5;
 
@@ -889,6 +892,73 @@ fn catalogue_row(
             clicked.clicked()
         }
     }
+}
+
+/// The view a recent place opens.
+fn recent_view(item: &Recent) -> Option<View> {
+    match item.kind.as_str() {
+        "album" => Some(View::Album { id: item.id.clone() }),
+        "playlist" => Some(View::Playlist { id: item.id.clone(), name: item.name.clone() }),
+        "artist" => Some(View::ArtistAlbums { id: item.id.clone(), name: item.name.clone() }),
+        "favorites" => Some(View::Favorites),
+        _ => None,
+    }
+}
+
+fn recent_view_key(item: &Recent) -> String {
+    match item.kind.as_str() {
+        "album" => format!("album/{}", item.id),
+        "playlist" => format!("playlist/{}", item.id),
+        "artist" => format!("artist/{}", item.id),
+        "favorites" => "favorites".to_owned(),
+        _ => String::new(),
+    }
+}
+
+/// One recent place in the sidebar: its picture (round for an artist, a heart
+/// tile for the favourites), its name, and what it is.
+fn recent_entry(ui: &mut egui::Ui, picture: Option<egui::TextureId>, item: &Recent, selected: bool) -> bool {
+    let (rect, response) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 44.0), egui::Sense::click());
+    let p = ui.painter();
+    if selected {
+        p.rect_filled(rect, RADIUS_M, accent_tint(0.14));
+    } else if response.hovered() {
+        p.rect_filled(rect, RADIUS_M, hover_fill());
+    }
+    let thumb = egui::Rect::from_min_size(rect.left_top() + egui::vec2(SPACE_S, 6.0), egui::vec2(32.0, 32.0));
+    let round = item.kind == "artist";
+    let radius = if round { egui::CornerRadius::same(16) } else { RADIUS_S };
+    match (picture, item.kind.as_str()) {
+        (_, "favorites") => {
+            p.rect_filled(thumb, radius, accent_tint(0.25));
+            paint_icon(p, Icon::Heart, thumb.center(), 16.0, ACCENT);
+        }
+        (Some(texture), _) => {
+            egui::Image::new(egui::load::SizedTexture::new(texture, thumb.size()))
+                .corner_radius(radius)
+                .paint_at(ui, thumb);
+        }
+        (None, _) => {
+            p.rect_filled(thumb, radius, ELEVATED);
+            paint_icon(p, Icon::Mark, thumb.center(), 14.0, TEXT.gamma_multiply(0.2));
+        }
+    }
+    let kind = match item.kind.as_str() {
+        "album" => "Album",
+        "playlist" => "Playlist",
+        "artist" => "Künstler",
+        _ => "Deine Herzen",
+    };
+    let left = thumb.right() + SPACE_S + 2.0;
+    let width = (rect.right() - SPACE_S - left).max(10.0);
+    let color = if selected { ACCENT } else { TEXT };
+    let name = text_line(ui, &item.name, width, font(TEXT_SMALL + 0.5), color, egui::Align::Min);
+    let what = text_line(ui, kind, width, font(TEXT_CAPTION), TEXT_WEAK, egui::Align::Min);
+    let top = rect.center().y - (name.size().y + what.size().y) / 2.0;
+    let height = name.size().y;
+    p.galley(egui::pos2(left, top), name, color);
+    p.galley(egui::pos2(left, top + height), what, TEXT_WEAK);
+    response.clicked()
 }
 
 /// One choice in the speaker picker: name, kind, a mark on the active one.
@@ -1126,6 +1196,8 @@ enum Msg {
     ArtistTop(String, Vec<Song>),
     /// A request whose answer needs nothing done, e.g. a scrobble.
     Done,
+    /// The places played from lately.
+    History(Vec<Recent>),
     /// Catalogue results for a query.
     Catalogue(String, CatalogueHit),
     /// A wish was sent (or not), filed under its key.
@@ -1402,6 +1474,8 @@ struct App {
     now_playing: Option<Song>,
     /// Song downloads, running or done, oldest first, at most `STREAM_CACHE`.
     streams: Vec<(String, Arc<Download>)>,
+    /// Places played from lately, newest first, as the server keeps them.
+    recent: Vec<Recent>,
     /// The catalogue's answer to the current search.
     catalogue: Option<CatalogueHit>,
     /// Wishes sent from this window, by `wish_key`; when they were last checked;
@@ -1492,6 +1566,7 @@ impl App {
             now_playing: None,
             queue: Vec::new(),
             streams: Vec::new(),
+            recent: Vec::new(),
             catalogue: None,
             wishes: HashMap::new(),
             wishes_checked: 0.0,
@@ -1563,6 +1638,7 @@ impl App {
 
     fn refresh(&mut self, ctx: &egui::Context) {
         self.load_favorites(ctx);
+        self.spawn(ctx, |client| Msg::History(client.history().unwrap_or_default()));
         self.load_albums(ctx, "alphabeticalByName");
         self.load_artists(ctx);
         self.load_playlists(ctx);
@@ -1778,6 +1854,7 @@ impl App {
     /// Play `songs[index]` and keep `songs` as the queue around it.
     /// With shuffle on, the chosen track starts and the rest follow in random order.
     fn play_from(&mut self, ctx: &egui::Context, songs: &[Song], index: usize) {
+        self.remember_place(ctx);
         if let Some(song) = songs.get(index).cloned() {
             self.queue_source = songs.to_vec();
             self.queue = if self.shuffle {
@@ -1876,6 +1953,59 @@ impl App {
                 }
                 RowAction::Enqueue | RowAction::None => {}
             }
+        }
+    }
+
+    /// The view music was just started from heads the history, here and on the server.
+    fn remember_place(&mut self, ctx: &egui::Context) {
+        let place = match &self.view {
+            View::Album { id } => self.album.as_ref().filter(|album| album.id == *id).map(|album| Recent {
+                kind: "album".into(),
+                id: album.id.clone(),
+                name: album.name.clone(),
+                cover: album.cover_art.clone(),
+            }),
+            View::Playlist { id, name } => Some(Recent {
+                kind: "playlist".into(),
+                id: id.clone(),
+                name: name.clone(),
+                cover: self
+                    .playlists
+                    .iter()
+                    .find(|playlist| playlist.id == *id)
+                    .map(|playlist| playlist.cover_art.clone())
+                    .unwrap_or_default(),
+            }),
+            View::ArtistAlbums { id, name } => Some(Recent {
+                kind: "artist".into(),
+                id: id.clone(),
+                name: name.clone(),
+                cover: artist_image_key(&Artist { id: id.clone(), name: name.clone(), album_count: 0 }),
+            }),
+            View::Favorites => Some(Recent {
+                kind: "favorites".into(),
+                id: "favorites".into(),
+                name: "Lieblingssongs".into(),
+                cover: String::new(),
+            }),
+            _ => None,
+        };
+        let Some(place) = place else {
+            return;
+        };
+        self.recent.retain(|item| !(item.kind == place.kind && item.id == place.id));
+        self.recent.insert(0, place.clone());
+        self.recent.truncate(40);
+        self.spawn(ctx, move |client| {
+            let _ = client.remember(&place);
+            Msg::Done
+        });
+    }
+
+    /// Open a recent place.
+    fn open_recent(&mut self, ctx: &egui::Context, item: &Recent) {
+        if let Some(view) = recent_view(item) {
+            self.navigate(ctx, view);
         }
     }
 
@@ -2092,6 +2222,7 @@ impl App {
                     self.ready.albums = true;
                 }
                 Msg::Done => {}
+                Msg::History(recent) => self.recent = recent,
                 Msg::Catalogue(query, hit) => {
                     if query == self.search.trim() {
                         self.catalogue = Some(hit);
@@ -2462,15 +2593,30 @@ impl App {
                     }
                 }
 
-                ui.add_space(SPACE_L);
-                section_label(ui, "Meine Playlists");
-                ui.add_space(SPACE_XS);
                 let playlists = self.playlists.clone();
+                let recent = self.recent.clone();
                 let (ready, view) = (self.ready.playlists, self.view.clone());
                 egui::ScrollArea::vertical()
                     .id_salt("nav-playlists")
                     .auto_shrink([false, false])
                     .show(ui, |ui| {
+                        // What was played from lately, a step back into it.
+                        if !recent.is_empty() {
+                            ui.add_space(SPACE_L);
+                            section_label(ui, "Zuletzt gehört");
+                            ui.add_space(SPACE_XS);
+                            for item in recent.iter().take(RECENT_SHOWN) {
+                                self.ensure_cover(ctx, &item.cover);
+                                let picture = self.textures.get(&item.cover).map(|texture| texture.id());
+                                let selected = self.view_key() == recent_view_key(item);
+                                if recent_entry(ui, picture, item, selected) {
+                                    self.open_recent(ctx, item);
+                                }
+                            }
+                        }
+                        ui.add_space(SPACE_L);
+                        section_label(ui, "Meine Playlists");
+                        ui.add_space(SPACE_XS);
                         for playlist in &playlists {
                             let selected = matches!(&view, View::Playlist { id, .. } if *id == playlist.id);
                             if nav_entry(ui, None, Some(if selected { ACCENT } else { SURFACE }), &playlist.name, selected) {

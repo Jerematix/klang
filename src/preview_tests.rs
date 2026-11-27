@@ -228,6 +228,7 @@ impl Shot {
             now_playing: None,
             queue: Vec::new(),
             streams: Vec::new(),
+            recent: Vec::new(),
             catalogue: None,
             wishes: HashMap::new(),
             wishes_checked: 0.0,
@@ -501,6 +502,7 @@ impl Shot {
         app.hearts.clear();
         app.speakers_open = false;
         app.catalogue = None;
+        app.recent.clear();
         app.wishes.clear();
         app.speakers = None;
         app.casting = None;
@@ -598,6 +600,23 @@ fn preview_login_and_albums() {
     shot.covers(&ids(&album_ids(cached)));
     shot.pending(&ids(&album_ids(loading)));
     shot.app.albums = all.clone();
+    // A mini history in the sidebar: what was played from lately.
+    let place = |kind: &str, id: &str, name: &str, cover: &str| api::Recent {
+        kind: kind.into(),
+        id: id.into(),
+        name: name.into(),
+        cover: cover.into(),
+    };
+    let tocotronic = &artists()[0];
+    shot.app.recent = vec![
+        place("album", "al-1", "K.O.O.K", "cover-al-1"),
+        place("artist", &tocotronic.id, &tocotronic.name, &artist_image_key(tocotronic)),
+        place("favorites", "favorites", "Lieblingssongs", ""),
+        place("album", "al-3", "III", "cover-al-3"),
+        place("playlist", "p-9", "Küche & Sonntag", "cover-al-2"),
+        place("album", "al-6", "Wall of Eyes", "cover-al-6"),
+    ];
+    shot.photos(&artists()[..1], 1);
     shot.shot("05-albums", None);
     shot.shot("06-albums-hover", Some(egui::pos2(300.0, 200.0)));
     shot.shot("06b-albums-hover-play", Some(egui::pos2(384.0, 264.0)));
