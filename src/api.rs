@@ -316,6 +316,95 @@ impl Client {
         self.binary("stream", &[("id", song_id.to_string())])
     }
 
+    /// A picture of the artist. Navidrome's own agents first (getArtistInfo2),
+    /// then Deezer's catalogue; an error when neither has one.
+    pub fn artist_image(&self, artist_id: &str, name: &str) -> Result<Vec<u8>, String> {
+        if let Ok(root) = self.request("getArtistInfo2", &[("id", artist_id.to_string())]) {
+            for key in ["largeImageUrl", "mediumImageUrl"] {
+                let url = text(root.pointer(&format!("/artistInfo2/{key}")));
+                // Last.fm answers every miss with the same grey star.
+                if url.starts_with("http") && !url.contains("2a96cbd8b46e442fc41c2b86b821562f") {
+                    if let Ok(bytes) = self.external(&url) {
+                        return Ok(bytes);
+                    }
+                }
+            }
+        }
+        let url = format!("https://api.deezer.com/search/artist?limit=5&q={}", urlencode(name));
+        let hits: Value = serde_json::from_slice(&self.external(&url)?).map_err(|error| error.to_string())?;
+        let wanted = loose(name);
+        let picture = hits
+            .get("data")
+            .and_then(|data| data.as_array())
+            .into_iter()
+            .flatten()
+            .find(|hit| loose(&text(hit.get("name"))) == wanted)
+            .map(|hit| text(hit.get("picture_xl")))
+            // Deezer's stand-in for "no picture" has an empty hash in its path.
+            .filter(|url| url.starts_with("http") && !url.contains("/artist//"))
+            .ok_or_else(|| format!("no picture for {name}"))?;
+        self.external(&picture)
+    }
+
+    /// An album cover from the catalogues, for albums the server has none for:
+    /// Deezer first, then the iTunes store.
+    pub fn catalogue_cover(&self, artist: &str, album: &str) -> Result<Vec<u8>, String> {
+        // "Closer EP (Deluxe Edition) " and "Doso EP / KATER116" are "Closer", "Doso".
+        let album = bare_title(album);
+        let artist = first_artist(artist);
+        let (want_artist, want_album) = (loose(&artist), loose(&album));
+        if want_album.is_empty() {
+            return Err("nothing to look up".into());
+        }
+        let same_album = |hit: &str| loose(&bare_title(hit)) == want_album;
+        let same_artist = |hit: &str| {
+            let hit = loose(hit);
+            !want_artist.is_empty() && (hit.contains(&want_artist) || want_artist.contains(&hit))
+        };
+        // Deezer: artist and album first, then the album alone, which still
+        // has to come from the same artist.
+        for query in [format!("artist:\"{artist}\" album:\"{album}\""), album.clone()] {
+            let url = format!("https://api.deezer.com/search/album?limit=15&q={}", urlencode(&query));
+            let Ok(body) = self.external(&url) else { continue };
+            let hits: Value = serde_json::from_slice(&body).unwrap_or_default();
+            let found = hits.get("data").and_then(|d| d.as_array()).into_iter().flatten().find(|hit| {
+                same_album(&text(hit.get("title"))) && same_artist(&text(hit.pointer("/artist/name")))
+            });
+            if let Some(hit) = found {
+                return self.external(&text(hit.get("cover_xl")));
+            }
+        }
+        let url = format!(
+            "https://itunes.apple.com/search?entity=album&limit=15&term={}",
+            urlencode(&format!("{artist} {album}"))
+        );
+        let hits: Value = serde_json::from_slice(&self.external(&url)?).map_err(|error| error.to_string())?;
+        let found = hits
+            .get("results")
+            .and_then(|r| r.as_array())
+            .into_iter()
+            .flatten()
+            .find(|hit| same_album(&text(hit.get("collectionName"))) && same_artist(&text(hit.get("artistName"))))
+            .ok_or_else(|| format!("no cover for {artist} - {album}"))?;
+        // The store serves any size by rewriting the file name.
+        let art = text(found.get("artworkUrl100")).replace("100x100bb", "1000x1000bb");
+        self.external(&art)
+    }
+
+    /// A plain GET outside the server: no Subsonic auth, no gate headers.
+    fn external(&self, url: &str) -> Result<Vec<u8>, String> {
+        let response = self
+            .http
+            .get(url)
+            .header("User-Agent", "klang/0.1")
+            .send()
+            .map_err(|error| error.to_string())?;
+        if !response.status().is_success() {
+            return Err(format!("HTTP {}", response.status()));
+        }
+        response.bytes().map(|bytes| bytes.to_vec()).map_err(|error| error.to_string())
+    }
+
     fn binary(&self, endpoint: &str, extra: &[(&str, String)]) -> Result<Vec<u8>, String> {
         let salt = format!("{:x}", std::process::id());
         let token = format!("{:x}", md5::compute(format!("{}{}", self.settings.password, salt)));
@@ -386,6 +475,52 @@ fn songs_from(value: Option<&Value>) -> Vec<Song> {
         .unwrap_or_default()
 }
 
+/// A release name without what catalogues spell differently: "(Deluxe
+/// Edition)", "[Radio Edit]", " / KATER101", a trailing "EP" or "- Single".
+fn bare_title(title: &str) -> String {
+    let mut out = String::new();
+    let mut depth = 0;
+    for c in title.chars() {
+        match c {
+            '(' | '[' => depth += 1,
+            ')' | ']' => depth = (depth - 1).max(0),
+            _ if depth == 0 => out.push(c),
+            _ => {}
+        }
+    }
+    let out = out.split(" / ").next().unwrap_or_default().trim().to_owned();
+    let out = out.trim_end_matches(" - Single").trim_end_matches(" - EP").trim();
+    let out = out.strip_suffix(" EP").unwrap_or(out).trim();
+    if out.is_empty() { title.trim().to_owned() } else { out.to_owned() }
+}
+
+/// The lead artist of "Fynn, Junge Junge, Kyle Pearce" or "A feat. B".
+fn first_artist(artist: &str) -> String {
+    let lower = artist.to_lowercase();
+    let cut = [",", " & ", " feat", " ft.", " x ", " vs"]
+        .iter()
+        .filter_map(|sep| lower.find(sep))
+        .min()
+        .unwrap_or(artist.len());
+    artist[..cut].trim().to_owned()
+}
+
+/// Lowercase letters and digits only, accents folded: "Kölsch" ~ "kolsch".
+fn loose(text: &str) -> String {
+    text.to_lowercase()
+        .chars()
+        .map(|c| match c {
+            'ä' | 'á' | 'à' | 'â' => 'a',
+            'ö' | 'ó' | 'ò' | 'ô' => 'o',
+            'ü' | 'ú' | 'ù' | 'û' => 'u',
+            'é' | 'è' | 'ê' | 'ë' => 'e',
+            'í' | 'ì' | 'î' | 'ï' => 'i',
+            other => other,
+        })
+        .filter(|c| c.is_alphanumeric())
+        .collect()
+}
+
 fn urlencode(value: &str) -> String {
     let mut out = String::with_capacity(value.len());
     for byte in value.bytes() {
@@ -451,5 +586,20 @@ mod live_tests {
         client.set_starred(&song.id, before).unwrap();
         assert_eq!(hearted, !before);
         eprintln!("server {version}, {} albums seen, heart round trip ok on {:?}", albums.len(), song.title);
+        // Pictures from outside: count how many artists and cover-less albums find one.
+        let artists = client.artists().unwrap();
+        let pictured = artists.iter().take(40).filter(|a| client.artist_image(&a.id, &a.name).is_ok()).count();
+        eprintln!("artist pictures: {pictured} of {}", artists.len().min(40));
+        let bare: Vec<Album> = client
+            .album_list("alphabeticalByName", 500)
+            .unwrap()
+            .into_iter()
+            .filter(|a| a.cover_art.is_empty() && !a.name.starts_with('['))
+            .collect();
+        let found: Vec<&Album> = bare.iter().filter(|a| client.catalogue_cover(&a.artist, &a.name).is_ok()).collect();
+        eprintln!("catalogue covers: {} of {} cover-less albums", found.len(), bare.len());
+        for album in bare.iter().filter(|a| !found.iter().any(|f| f.id == a.id)).take(12) {
+            eprintln!("  none: {} - {}", album.artist, album.name);
+        }
     }
 }

@@ -17,6 +17,11 @@ them. klang sends the proxy's headers itself.
 - Back/forward through the views visited
 - Hearts: heart a track in any list or in the player bar; stored on the
   server (Subsonic `star`), so every client sees them; "Lieblingssongs" lists them
+- Pictures from outside when the server has none: artist photos from
+  Navidrome's agents, then Deezer; album covers from Deezer, then iTunes
+- Search as you type; the playing track's bars (and the logo) dance
+- The first track of an opened album or playlist, and the next track half a
+  minute before the current one ends, are fetched ahead, so play starts at once
 - Shuffle: "Zufällig" next to "Alles abspielen", and a toggle in the player bar
   that reshuffles what is left of the queue (off restores the list's order)
 - Cover art, loaded lazily and cached as GPU textures

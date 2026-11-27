@@ -119,6 +119,46 @@ fn playlists() -> Vec<Playlist> {
     .collect()
 }
 
+/// A synthetic band photo: a stage-lit backdrop with a figure in silhouette.
+fn photo_png(seed: u32) -> Vec<u8> {
+    use image::{ImageFormat, Rgb, RgbImage};
+    let (w, h) = (640u32, 640u32);
+    let hue = (seed * 67 % 360) as f32;
+    let light = |k: f32| -> [f32; 3] {
+        let h6 = hue / 60.0;
+        let x = 1.0 - (h6 % 2.0 - 1.0).abs();
+        let (r, g, b) = match h6 as u32 {
+            0 => (1.0, x, 0.0),
+            1 => (x, 1.0, 0.0),
+            2 => (0.0, 1.0, x),
+            3 => (0.0, x, 1.0),
+            4 => (x, 0.0, 1.0),
+            _ => (1.0, 0.0, x),
+        };
+        [r * k, g * k, b * k]
+    };
+    let image = RgbImage::from_fn(w, h, |x, y| {
+        let (u, v) = (x as f32 / w as f32, y as f32 / h as f32);
+        // A spot from the upper left, haze, and the figure: head and shoulders.
+        let spot = (1.0 - ((u - 0.3).powi(2) + (v - 0.2).powi(2)).sqrt() * 1.6).max(0.0);
+        let head = (u - 0.55).powi(2) / 0.012 + (v - 0.42).powi(2) / 0.018 < 1.0;
+        let body = v > 0.58 && (u - 0.55).abs() < 0.08 + (v - 0.58) * 0.9;
+        let rim = (u - 0.52).powi(2) / 0.014 + (v - 0.41).powi(2) / 0.02 < 1.0 && !head;
+        let base = light(0.12 + 0.75 * spot);
+        let px = if head || body {
+            [base[0] * 0.08, base[1] * 0.08, base[2] * 0.08]
+        } else if rim {
+            light(0.9)
+        } else {
+            base
+        };
+        Rgb(px.map(|c| (c.clamp(0.0, 1.0) * 255.0) as u8))
+    });
+    let mut out = std::io::Cursor::new(Vec::new());
+    image.write_to(&mut out, ImageFormat::Png).unwrap();
+    out.into_inner()
+}
+
 /// A synthetic cover: two-tone gradient with a disc, hue from the seed.
 fn cover_png(seed: u32) -> Vec<u8> {
     use image::{ImageFormat, Rgb, RgbImage};
@@ -185,6 +225,9 @@ impl Shot {
             search_hit: SearchHit::default(),
             now_playing: None,
             queue: Vec::new(),
+            streams: Vec::new(),
+            fetching: HashSet::new(),
+            typed_at: None,
             hearts: HashSet::new(),
             shuffle: false,
             queue_source: Vec::new(),
@@ -457,6 +500,20 @@ impl Shot {
         app
     }
 
+    /// Artist photos for the first `with` of `artists`; the rest have none,
+    /// as if no catalogue knew them, and fall back to their monogram.
+    fn photos(&mut self, artists: &[Artist], with: usize) {
+        for (index, artist) in artists.iter().enumerate() {
+            let key = artist_image_key(artist);
+            if index < with {
+                let _ = self.app.tx.send(Msg::Cover(key, photo_png(index as u32 + 3)));
+            } else {
+                self.app.pending_covers.insert(key.clone());
+                self.app.failed_covers.insert(key);
+            }
+        }
+    }
+
     /// Covers that should stay "still loading": no request is ever spawned for them.
     fn pending(&mut self, ids: &[&str]) {
         for id in ids {
@@ -537,6 +594,7 @@ fn preview_login_and_albums() {
 fn preview_browse() {
     let mut shot = Shot::new(FULL);
     shot.scene(FULL).artists = artists();
+    shot.photos(&artists(), 9);
     shot.app.view = View::Artists;
     shot.shot("08-artists", Some(egui::pos2(300.0, 200.0)));
 
@@ -555,11 +613,13 @@ fn preview_browse() {
     shot.covers(&ids(&album_ids(&albums)));
     shot.app.artist_albums = albums;
     shot.app.back = vec![View::Artists];
+    shot.photos(&artists()[..1], 1);
     shot.shot("10-artist-albums", None);
 
     shot.scene(MIN);
     shot.app.view = View::ArtistAlbums { id: "a-13".into(), name: "Édith Piaf".into() };
     shot.app.ready.artist_albums = false;
+    shot.photos(&[Artist { id: "a-13".into(), name: "Édith Piaf".into(), album_count: 0 }], 0);
     shot.shot("11-artist-loading-min", None);
 }
 
@@ -629,6 +689,7 @@ fn preview_search_and_status() {
     shot.scene(FULL);
     shot.covers(&ids(&album_ids(&library())));
     shot.app.search = "die".into();
+    shot.photos(&artists()[..2], 1);
     shot.app.view = View::Search;
     shot.app.search_hit = SearchHit {
         artists: artists()[..2].to_vec(),
