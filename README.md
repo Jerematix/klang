@@ -22,6 +22,11 @@ them. klang sends the proxy's headers itself.
 - Search as you type; the playing track's bars (and the logo) dance
 - The first track of an opened album or playlist, and the next track half a
   minute before the current one ends, are fetched ahead, so play starts at once
+- Artist pages: "Beliebt" lists their best-known songs in this library (the
+  server's top list via Last.fm if configured, else Deezer's charts, else
+  what was played most), then the albums
+- Plays are counted on the server (Subsonic `scrobble`): "now playing" at the
+  start, a play after half the song or four minutes
 - Shuffle: "Zufällig" next to "Alles abspielen", and a toggle in the player bar
   that reshuffles what is left of the queue (off restores the list's order)
 - Cover art, loaded lazily and cached as GPU textures

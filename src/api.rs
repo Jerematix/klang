@@ -81,6 +81,8 @@ pub struct Song {
     pub track: u64,
     /// Hearted on the server (Subsonic "star"), so every client sees it.
     pub starred: bool,
+    /// How often it was played to the end, counted on the server.
+    pub play_count: u64,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -272,6 +274,82 @@ impl Client {
     pub fn starred_songs(&self) -> Result<Vec<Song>, String> {
         let root = self.request("getStarred2", &[])?;
         Ok(songs_from(root.pointer("/starred2/song")))
+    }
+
+    /// Tell the server a song started (`finished` false: "now playing") or was
+    /// heard (`finished` true: its play count goes up).
+    pub fn scrobble(&self, song_id: &str, finished: bool) -> Result<(), String> {
+        self.request(
+            "scrobble",
+            &[("id", song_id.to_string()), ("submission", finished.to_string())],
+        )
+        .map(|_| ())
+    }
+
+    /// The artist's songs in this library, found by name.
+    fn songs_of(&self, artist: &str) -> Result<Vec<Song>, String> {
+        let root = self.request(
+            "search3",
+            &[
+                ("query", artist.to_string()),
+                ("artistCount", "0".into()),
+                ("albumCount", "0".into()),
+                ("songCount", "500".into()),
+            ],
+        )?;
+        let wanted = loose(artist);
+        Ok(songs_from(root.pointer("/searchResult3/song"))
+            .into_iter()
+            .filter(|song| loose(&song.artist).contains(&wanted))
+            .collect())
+    }
+
+    /// The artist's best-known songs that are in this library, at most `count`:
+    /// the server's own top list (Last.fm) if it has one, else Deezer's top
+    /// tracks matched against the library, topped up with what was played most.
+    pub fn top_songs(&self, artist: &str, count: usize) -> Result<Vec<Song>, String> {
+        if let Ok(root) = self.request("getTopSongs", &[("artist", artist.to_string()), ("count", count.to_string())]) {
+            let songs = songs_from(root.pointer("/topSongs/song"));
+            if !songs.is_empty() {
+                return Ok(songs);
+            }
+        }
+        let mine = self.songs_of(artist)?;
+        let mut top: Vec<Song> = Vec::new();
+        let url = format!("https://api.deezer.com/search/artist?limit=5&q={}", urlencode(artist));
+        let deezer_id = self
+            .external(&url)
+            .ok()
+            .and_then(|body| serde_json::from_slice::<Value>(&body).ok())
+            .and_then(|hits| {
+                hits.get("data")?
+                    .as_array()?
+                    .iter()
+                    .find(|hit| loose(&text(hit.get("name"))) == loose(artist))
+                    .map(|hit| number(hit.get("id")))
+            })
+            .filter(|id| *id > 0);
+        if let Some(id) = deezer_id {
+            let url = format!("https://api.deezer.com/artist/{id}/top?limit=50");
+            if let Ok(chart) = self.external(&url).and_then(|b| serde_json::from_slice::<Value>(&b).map_err(|e| e.to_string())) {
+                for hit in chart.get("data").and_then(|d| d.as_array()).into_iter().flatten() {
+                    let title = loose(&bare_title(&text(hit.get("title"))));
+                    if let Some(song) = mine.iter().find(|song| {
+                        loose(&bare_title(&song.title)) == title && !top.iter().any(|t| t.id == song.id)
+                    }) {
+                        top.push(song.clone());
+                    }
+                    if top.len() >= count {
+                        break;
+                    }
+                }
+            }
+        }
+        // Then what was listened to most here.
+        let mut played: Vec<&Song> = mine.iter().filter(|song| !top.iter().any(|t| t.id == song.id)).collect();
+        played.sort_by(|a, b| b.play_count.cmp(&a.play_count));
+        top.extend(played.into_iter().take(count.saturating_sub(top.len())).cloned());
+        Ok(top)
     }
 
     pub fn search(&self, query: &str) -> Result<SearchHit, String> {
@@ -469,6 +547,7 @@ fn songs_from(value: Option<&Value>) -> Vec<Song> {
                     duration: number(item.get("duration")),
                     track: number(item.get("track")),
                     starred: item.get("starred").is_some(),
+                    play_count: number(item.get("playCount")),
                 })
                 .collect()
         })
@@ -586,6 +665,19 @@ mod live_tests {
         client.set_starred(&song.id, before).unwrap();
         assert_eq!(hearted, !before);
         eprintln!("server {version}, {} albums seen, heart round trip ok on {:?}", albums.len(), song.title);
+        // Top songs and a counted play.
+        let artists = client.artists().unwrap();
+        let busiest = artists.iter().max_by_key(|a| a.album_count).unwrap();
+        let top = client.top_songs(&busiest.name, 5).unwrap();
+        eprintln!("top songs of {}: {:?}", busiest.name, top.iter().map(|s| (&s.title, s.play_count)).collect::<Vec<_>>());
+        if std::env::var("KLANG_SCROBBLE").is_ok() {
+            client.scrobble(&song.id, true).unwrap();
+            let (_, again) = client.album(&albums[0].id).unwrap();
+            eprintln!("play count of {:?}: {} -> {}", song.title, song.play_count, again[0].play_count);
+        }
+        if std::env::var("KLANG_PICTURES").is_err() {
+            return;
+        }
         // Pictures from outside: count how many artists and cover-less albums find one.
         let artists = client.artists().unwrap();
         let pictured = artists.iter().take(40).filter(|a| client.artist_image(&a.id, &a.name).is_ok()).count();

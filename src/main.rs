@@ -626,6 +626,9 @@ fn human_error(raw: &str) -> &'static str {
     }
 }
 
+/// Songs under "Beliebt" on an artist page.
+const TOP_SONGS: usize = 5;
+
 /// How many downloaded song files stay in memory.
 const STREAM_CACHE: usize = 4;
 
@@ -775,6 +778,12 @@ fn section_label(ui: &mut egui::Ui, text: &str) {
             .extra_letter_spacing(0.6)
             .color(text_faint()),
     ));
+}
+
+/// A heading inside a view, e.g. "Beliebt" on an artist page.
+fn section_heading(ui: &mut egui::Ui, title: &str) {
+    ui.add(egui::Label::new(egui::RichText::new(title).font(strong(TEXT_TITLE + 4.0)).color(TEXT)));
+    ui.add_space(SPACE_S);
 }
 
 /// The title of a view with an optional count beside it, e.g. "Alben  12".
@@ -934,6 +943,10 @@ enum Msg {
     Albums(Vec<Album>),
     /// The albums of the artist page, kept apart from the library grid.
     ArtistAlbums(Vec<Album>),
+    /// The best-known songs of the artist named, from the library.
+    ArtistTop(String, Vec<Song>),
+    /// A request whose answer needs nothing done, e.g. a scrobble.
+    Done,
     AlbumTracks(Box<Album>, Vec<Song>),
     Playlists(Vec<Playlist>),
     PlaylistTracks(Vec<Song>),
@@ -1190,6 +1203,8 @@ struct App {
     artists: Vec<Artist>,
     albums: Vec<Album>,
     artist_albums: Vec<Album>,
+    /// "Beliebt" on the artist page.
+    artist_top: Vec<Song>,
     album: Option<Album>,
     songs: Vec<Song>,
     playlists: Vec<Playlist>,
@@ -1202,6 +1217,9 @@ struct App {
     fetching: HashSet<String>,
     /// When the search text last changed, while a search for it is still due.
     typed_at: Option<f64>,
+    /// The song the server was told is playing, and the one counted as heard.
+    announced: Option<String>,
+    scrobbled: Option<String>,
     /// Songs hearted on the server, by id.
     hearts: HashSet<String>,
     /// Play the queue in a shuffled order.
@@ -1264,6 +1282,7 @@ impl App {
             artists: Vec::new(),
             albums: Vec::new(),
             artist_albums: Vec::new(),
+            artist_top: Vec::new(),
             album: None,
             songs: Vec::new(),
             playlists: Vec::new(),
@@ -1274,6 +1293,8 @@ impl App {
             streams: Vec::new(),
             fetching: HashSet::new(),
             typed_at: None,
+            announced: None,
+            scrobbled: None,
             hearts: HashSet::new(),
             shuffle: false,
             queue_source: Vec::new(),
@@ -1406,7 +1427,7 @@ impl App {
                 self.load_album(ctx, id, known);
             }
             View::Playlist { id, .. } => self.load_playlist(ctx, id),
-            View::ArtistAlbums { id, .. } => self.load_artist(ctx, id),
+            View::ArtistAlbums { id, name } => self.load_artist(ctx, id, name),
             View::Favorites => {
                 self.songs.clear();
                 self.ready.songs = false;
@@ -1503,13 +1524,19 @@ impl App {
         );
     }
 
-    fn load_artist(&mut self, ctx: &egui::Context, id: &str) {
+    fn load_artist(&mut self, ctx: &egui::Context, id: &str, name: &str) {
         self.artist_albums.clear();
+        self.artist_top.clear();
         self.ready.artist_albums = false;
         let id = id.to_owned();
         self.spawn(ctx, move |client| match client.artist_albums(&id) {
             Ok(albums) => Msg::ArtistAlbums(albums),
             Err(error) => Msg::Error(error),
+        });
+        // Top songs are a nice-to-have: a failure just leaves the section out.
+        let name = name.to_owned();
+        self.spawn(ctx, move |client| {
+            Msg::ArtistTop(name.clone(), client.top_songs(&name, TOP_SONGS).unwrap_or_default())
         });
     }
 
@@ -1617,6 +1644,9 @@ impl App {
     /// download (already running or started now) arrives.
     fn play(&mut self, ctx: &egui::Context, song: &Song) {
         self.now_playing = Some(song.clone());
+        // Every start is a new play to count, a replay of the same song too.
+        self.announced = None;
+        self.scrobbled = None;
         if let Some(bytes) = self.cached_stream(&song.id) {
             self.player.play(bytes.to_vec());
             self.stream_pending = false;
@@ -1704,6 +1734,14 @@ impl App {
                     catalogue_covers(&mut albums);
                     self.albums = albums;
                     self.ready.albums = true;
+                }
+                Msg::Done => {}
+                Msg::ArtistTop(name, songs) => {
+                    // Only for the artist still on screen.
+                    if matches!(&self.view, View::ArtistAlbums { name: shown, .. } if *shown == name) {
+                        self.learn_hearts(&songs);
+                        self.artist_top = songs;
+                    }
                 }
                 Msg::ArtistAlbums(mut albums) => {
                     catalogue_covers(&mut albums);
@@ -2544,6 +2582,14 @@ impl App {
             }
         }
         ui.add_space(SPACE_XL);
+        // Their best-known songs first, as a short list to play from.
+        let top = self.artist_top.clone();
+        if !top.is_empty() {
+            section_heading(ui, "Beliebt");
+            self.song_list(ctx, ui, &top, Columns { artist: false, album: true });
+            ui.add_space(SPACE_XL);
+            section_heading(ui, "Alben");
+        }
         if albums.is_empty() {
             list_state(ui, self.ready.artist_albums, Icon::Albums, "Alben werden geladen…", "keine Alben");
             return;
@@ -2648,6 +2694,9 @@ impl App {
                     &second,
                     card,
                     true,
+                    self.now_playing
+                        .as_ref()
+                        .is_some_and(|now| now.album == album.name && !album.name.starts_with('[')),
                 );
                 match action {
                     TileAction::Play => self.open_album(ctx, album, true),
@@ -2683,6 +2732,7 @@ impl App {
                     &playlist.name,
                     &second,
                     card,
+                    false,
                     false,
                 ) != TileAction::None
                 {
@@ -3042,6 +3092,7 @@ impl App {
         second: &str,
         size: f32,
         playable: bool,
+        live: bool,
     ) -> TileAction {
         let tile_id = egui::Id::new(("klang-tile", id));
         let title_line = text_line(ui, title, size, strong(TEXT_BODY - 0.5), TEXT, egui::Align::Min);
@@ -3075,6 +3126,16 @@ impl App {
 
         let hover = ui.ctx().animate_bool_with_time(tile_id.with("fade"), hover, 0.12);
         let mut action = TileAction::None;
+        // The album playing right now wears the dancing bars on its cover.
+        if live {
+            let badge = egui::Rect::from_min_size(
+                cover.rect.left_bottom() + egui::vec2(SPACE_S, -SPACE_S - 28.0),
+                egui::vec2(36.0, 28.0),
+            );
+            p.rect_filled(badge, egui::CornerRadius::same(8), egui::Color32::from_black_alpha(170));
+            let time = self.playback.playing.then(|| card.input(|i| i.time));
+            paint_dancing(p, badge.center(), 18.0, ACCENT, time);
+        }
         if hover > 0.01 {
             p.rect_filled(cover.rect, RADIUS_M, egui::Color32::from_black_alpha((70.0 * hover) as u8));
             p.rect_stroke(cover.rect, RADIUS_M, stroke(1.5, accent_tint(hover)), egui::StrokeKind::Outside);
@@ -3124,6 +3185,29 @@ impl eframe::App for App {
         }
         let before = self.playback;
         self.playback = Playback::of(&self.player, self.stream_pending);
+        // Plays count on the server: "now playing" when a song starts, a play
+        // once half of it (or four minutes) was heard, as Last.fm counts.
+        if self.playback.playing {
+            if let Some(now) = self.now_playing.clone() {
+                if self.announced.as_deref() != Some(now.id.as_str()) {
+                    self.announced = Some(now.id.clone());
+                    let id = now.id.clone();
+                    self.spawn(ctx, move |client| {
+                        let _ = client.scrobble(&id, false);
+                        Msg::Done
+                    });
+                }
+                let enough = (now.duration / 2).clamp(1, 240);
+                if self.scrobbled.as_deref() != Some(now.id.as_str()) && self.playback.elapsed >= enough {
+                    self.scrobbled = Some(now.id.clone());
+                    let id = now.id.clone();
+                    self.spawn(ctx, move |client| {
+                        let _ = client.scrobble(&id, true);
+                        Msg::Done
+                    });
+                }
+            }
+        }
         // Half a minute before the end, the next track is fetched so it starts without a gap.
         if self.playback.playing {
             if let (Some(now), Some(position)) = (self.now_playing.as_ref(), self.queue_position()) {

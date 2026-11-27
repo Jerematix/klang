@@ -40,6 +40,7 @@ fn song(id: &str, title: &str, artist: &str, album_name: &str, track: u64, durat
         duration,
         track,
         starred: false,
+        play_count: 0,
     }
 }
 
@@ -218,6 +219,7 @@ impl Shot {
             artists: Vec::new(),
             albums: Vec::new(),
             artist_albums: Vec::new(),
+            artist_top: Vec::new(),
             album: None,
             songs: Vec::new(),
             playlists: Vec::new(),
@@ -228,6 +230,8 @@ impl Shot {
             streams: Vec::new(),
             fetching: HashSet::new(),
             typed_at: None,
+            announced: None,
+            scrobbled: None,
             hearts: HashSet::new(),
             shuffle: false,
             queue_source: Vec::new(),
@@ -490,6 +494,7 @@ impl Shot {
         app.shuffle = false;
         app.queue_source.clear();
         app.artist_albums.clear();
+        app.artist_top.clear();
         app.loading = 0;
         app.stream_pending = false;
         app.autoplay = None;
@@ -614,6 +619,11 @@ fn preview_browse() {
     shot.app.artist_albums = albums;
     shot.app.back = vec![View::Artists];
     shot.photos(&artists()[..1], 1);
+    shot.app.artist_top = tracks().into_iter().take(5).collect();
+    shot.app.hearts = ["s-2".to_string()].into();
+    shot.app.now_playing = Some(tracks()[1].clone());
+    shot.app.queue = tracks();
+    shot.playing = Some(true);
     shot.shot("10-artist-albums", None);
 
     shot.scene(MIN);
