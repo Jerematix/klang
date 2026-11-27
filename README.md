@@ -34,6 +34,10 @@ them. klang sends the proxy's headers itself.
 - Speakers: send the queue to an Alexa (or Sonos, Chromecast, AirPlay) through
   Music Assistant; set its URL and a token in the speaker picker
 - Back/forward also with ⌘[ ⌘] and the mouse's side buttons
+- Search goes beyond the library: below what the server has, "Im Katalog"
+  lists Deezer's artists and tracks that are missing, each with a button that
+  fetches it to the server (needs the `music-requests` service of the
+  homeserver: tracks the importer's way, artists through Lidarr)
 - Shuffle: "Zufällig" next to "Alles abspielen", and a toggle in the player bar
   that reshuffles what is left of the queue (off restores the list's order)
 - Cover art, loaded lazily and cached as GPU textures

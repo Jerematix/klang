@@ -228,6 +228,10 @@ impl Shot {
             now_playing: None,
             queue: Vec::new(),
             streams: Vec::new(),
+            catalogue: None,
+            wishes: HashMap::new(),
+            wishes_checked: 0.0,
+            refresh_search_at: None,
             speakers_open: false,
             speakers: None,
             casting: None,
@@ -496,6 +500,8 @@ impl Shot {
         app.forward.clear();
         app.hearts.clear();
         app.speakers_open = false;
+        app.catalogue = None;
+        app.wishes.clear();
         app.speakers = None;
         app.casting = None;
         app.shuffle = false;
@@ -746,6 +752,39 @@ fn preview_search_and_status() {
     shot.app.queue = tracks();
     shot.playing = Some(true);
     shot.shot("18-search-results", Some(egui::pos2(600.0, 560.0)));
+
+    // The catalogue below the library: what can be fetched, and wishes on their way.
+    shot.scene(FULL);
+    shot.covers(&ids(&album_ids(&library())));
+    shot.app.search = "milky chance".into();
+    shot.app.view = View::Search;
+    let stolen = Song { title: "Stolen Dance".into(), artist: "Milky Chance".into(), album: "Sadnecessary".into(), ..tracks()[0].clone() };
+    shot.app.search_hit = SearchHit { artists: vec![], albums: vec![], songs: vec![stolen] };
+    let track = |title: &str, album: &str, seconds: u64| api::CatalogueTrack {
+        artist: "Milky Chance".into(),
+        title: title.into(),
+        album: album.into(),
+        cover: format!("https://covers.example/{album}"),
+        duration: seconds,
+    };
+    shot.app.catalogue = Some(api::CatalogueHit {
+        artists: vec![api::CatalogueArtist { name: "Milky Chance".into(), picture: "https://pictures.example/mc".into(), fans: 812_000 }],
+        tracks: vec![
+            track("Stolen Dance", "Sadnecessary", 313),
+            track("Flashed Junk Mind", "Sadnecessary", 236),
+            track("Cocoon", "Blossom", 211),
+            track("Colorado", "Mind The Moon", 186),
+            track("Synchronize", "Trip Tape II", 201),
+        ],
+    });
+    for (index, url) in ["https://pictures.example/mc", "https://covers.example/Sadnecessary", "https://covers.example/Blossom", "https://covers.example/Mind The Moon", "https://covers.example/Trip Tape II"].iter().enumerate() {
+        let _ = shot.app.tx.send(Msg::Cover(format!("url:{url}"), if index == 0 { photo_png(5) } else { cover_png(index as u32 + 2) }));
+    }
+    let wish = |state: &str, kind: &str| api::Request { state: state.into(), kind: kind.into(), ..Default::default() };
+    shot.app.wishes.insert(api::wish_key("Milky Chance", "Cocoon"), wish("loading", "track"));
+    shot.app.wishes.insert(api::wish_key("Milky Chance", "Colorado"), wish("done", "track"));
+    shot.app.wishes.insert(api::wish_key("Milky Chance", "Synchronize"), wish("failed", "track"));
+    shot.shot("18b-search-catalogue", None);
 
     shot.scene(FULL);
     shot.covers(&ids(&album_ids(&library())));

@@ -89,6 +89,67 @@ pub struct Song {
     pub play_count: u64,
 }
 
+/// A track from the streaming catalogue, maybe not in the library yet.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct CatalogueTrack {
+    pub artist: String,
+    pub title: String,
+    pub album: String,
+    pub cover: String,
+    pub duration: u64,
+}
+
+/// An artist from the streaming catalogue.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct CatalogueArtist {
+    pub name: String,
+    pub picture: String,
+    pub fans: u64,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct CatalogueHit {
+    pub artists: Vec<CatalogueArtist>,
+    pub tracks: Vec<CatalogueTrack>,
+}
+
+/// One wish sent to the server's music-requests service and how far it got.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Request {
+    pub id: String,
+    /// "track" or "artist".
+    pub kind: String,
+    /// "queued", "loading", "done" or "failed".
+    pub state: String,
+    pub detail: String,
+    pub artist: String,
+    pub title: String,
+    pub name: String,
+}
+
+impl Request {
+    fn from(value: &Value) -> Self {
+        Self {
+            id: text(value.get("id")),
+            kind: text(value.get("kind")),
+            state: text(value.get("state")),
+            detail: text(value.get("detail")),
+            artist: text(value.get("artist")),
+            title: text(value.get("title")),
+            name: text(value.get("name")),
+        }
+    }
+
+    pub fn pending(&self) -> bool {
+        self.state == "queued" || self.state == "loading"
+    }
+}
+
+/// The key a wish is filed under: artist and title, or the artist alone.
+pub fn wish_key(artist: &str, title: &str) -> String {
+    format!("{}|{}", loose(artist), loose(&bare_title(title)))
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct Playlist {
     pub id: String,
@@ -495,6 +556,77 @@ impl Client {
         self.external(&art)
     }
 
+    /// Search the whole catalogue (Deezer), not just this library.
+    pub fn catalogue_search(&self, query: &str) -> Result<CatalogueHit, String> {
+        let get = |kind: &str| -> Result<Value, String> {
+            let url = format!("https://api.deezer.com/search/{kind}?limit=12&q={}", urlencode(query));
+            serde_json::from_slice(&self.external(&url)?).map_err(|error| error.to_string())
+        };
+        let artists = get("artist")?
+            .get("data")
+            .and_then(|d| d.as_array())
+            .into_iter()
+            .flatten()
+            .map(|hit| CatalogueArtist {
+                name: text(hit.get("name")),
+                picture: text(hit.get("picture_medium")),
+                fans: number(hit.get("nb_fan")),
+            })
+            .filter(|artist| !artist.name.is_empty())
+            .take(6)
+            .collect();
+        let tracks = get("track")?
+            .get("data")
+            .and_then(|d| d.as_array())
+            .into_iter()
+            .flatten()
+            .map(|hit| CatalogueTrack {
+                artist: text(hit.pointer("/artist/name")),
+                title: text(hit.get("title")),
+                album: text(hit.pointer("/album/title")),
+                cover: text(hit.pointer("/album/cover_medium")),
+                duration: number(hit.get("duration")),
+            })
+            .filter(|track| !track.title.is_empty())
+            .collect();
+        Ok(CatalogueHit { artists, tracks })
+    }
+
+    /// Ask the server to fetch a track (`title` set) or every album of an artist.
+    pub fn wish(&self, artist: &str, title: Option<&str>) -> Result<Request, String> {
+        let (path, body) = match title {
+            Some(title) => ("track", serde_json::json!({ "artist": artist, "title": title })),
+            None => ("artist", serde_json::json!({ "name": artist })),
+        };
+        let url = format!("{}/klang-requests/{path}", self.settings.base.trim_end_matches('/'));
+        let response = self
+            .gate(self.http.post(url))
+            .json(&body)
+            .send()
+            .map_err(|error| format!("Wunsch: {error}"))?;
+        if !response.status().is_success() {
+            return Err(format!("Wunsch: HTTP {}", response.status()));
+        }
+        let value: Value = response.json().map_err(|error| format!("Wunsch: {error}"))?;
+        Ok(Request::from(&value))
+    }
+
+    /// The server's recent wishes and how far each got.
+    pub fn requests(&self) -> Result<Vec<Request>, String> {
+        let url = format!("{}/klang-requests/", self.settings.base.trim_end_matches('/'));
+        let response = self.gate(self.http.get(url)).send().map_err(|error| format!("Wünsche: {error}"))?;
+        if !response.status().is_success() {
+            return Err(format!("Wünsche: HTTP {}", response.status()));
+        }
+        let value: Value = response.json().map_err(|error| format!("Wünsche: {error}"))?;
+        Ok(value.as_array().into_iter().flatten().map(Request::from).collect())
+    }
+
+    /// A picture by URL, e.g. a catalogue cover.
+    pub fn picture(&self, url: &str) -> Result<Vec<u8>, String> {
+        self.external(url)
+    }
+
     /// A plain GET outside the server: no Subsonic auth, no gate headers.
     fn external(&self, url: &str) -> Result<Vec<u8>, String> {
         let response = self
@@ -712,6 +844,11 @@ mod live_tests {
         client.set_starred(&song.id, before).unwrap();
         assert_eq!(hearted, !before);
         eprintln!("server {version}, {} albums seen, heart round trip ok on {:?}", albums.len(), song.title);
+        // Catalogue search and the server's wish list.
+        let found = client.catalogue_search("Milky Chance").unwrap();
+        eprintln!("catalogue: {} artists, {} tracks, first {:?}", found.artists.len(), found.tracks.len(), found.tracks.first().map(|t| &t.title));
+        let wishes = client.requests().unwrap();
+        eprintln!("wishes: {:?}", wishes.iter().map(|w| (&w.kind, &w.title, &w.state)).collect::<Vec<_>>());
         // Streaming: playable long before the file is complete.
         {
             use rodio::Source;

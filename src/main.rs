@@ -16,7 +16,10 @@ use std::path::PathBuf;
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::Arc;
 
-use api::{format_duration, Album, Artist, Client, Header, Playlist, SearchHit, Settings, Song};
+use api::{
+    format_duration, wish_key, Album, Artist, CatalogueArtist, CatalogueHit, CatalogueTrack, Client, Header,
+    Playlist, Request, SearchHit, Settings, Song,
+};
 use player::{Download, Player};
 use speakers::{MusicAssistant, Speaker};
 
@@ -243,6 +246,8 @@ enum Icon {
     Heart,
     HeartOutline,
     Shuffle,
+    /// An arrow into a tray: fetch to the server.
+    Download,
     /// Lines with a note: the queue.
     Queue,
     /// A speaker with waves into a box: play on another device.
@@ -314,6 +319,12 @@ fn paint_icon(p: &egui::Painter, icon: Icon, center: egui::Pos2, size: f32, colo
             } else {
                 p.add(egui::Shape::closed_line(outline, egui::Stroke::new(0.085 * size, color)));
             }
+        }
+        Icon::Download => {
+            let s = egui::Stroke::new(0.11 * size, color);
+            line(at(0.0, -0.42), at(0.0, 0.12), s);
+            p.add(egui::Shape::line(vec![at(-0.24, -0.08), at(0.0, 0.16), at(0.24, -0.08)], s));
+            p.add(egui::Shape::line(vec![at(-0.4, 0.18), at(-0.4, 0.4), at(0.4, 0.4), at(0.4, 0.18)], s));
         }
         Icon::Queue => {
             for dy in [-0.3, -0.08, 0.14] {
@@ -671,6 +682,7 @@ const HEAD_START: u64 = 30;
 /// Texture keys for pictures that come from a catalogue instead of the server.
 const CATALOGUE: &str = "cat:";
 const ARTIST_IMAGE: &str = "artist:";
+const URL_PICTURE: &str = "url:";
 const SEP: char = '\u{1f}';
 
 /// Albums the server has no cover for get one looked up by artist and name;
@@ -786,6 +798,97 @@ fn history_button(ui: &mut egui::Ui, icon: Icon, tooltip: &str, enabled: bool) -
     paint_icon(p, icon, rect.center(), ICON, color);
     focus_ring(ui, rect, PILL, &response);
     response.on_hover_text(tooltip)
+}
+
+/// A catalogue result: picture, title over subtitle, album, length and, on the
+/// right, the button to fetch it or how far the fetching got. `true` when the
+/// button was clicked.
+#[allow(clippy::too_many_arguments)]
+fn catalogue_row(
+    ui: &mut egui::Ui,
+    picture: Option<egui::TextureId>,
+    round: bool,
+    title: &str,
+    subtitle: &str,
+    album: &str,
+    duration: u64,
+    wish: Option<&Request>,
+    action: &str,
+) -> bool {
+    let (rect, response) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 52.0), egui::Sense::hover());
+    let p = ui.painter();
+    if response.hovered() {
+        p.rect_filled(rect, RADIUS_S, hover_fill());
+    }
+    let thumb = egui::Rect::from_min_size(rect.left_top() + egui::vec2(SPACE_S, 6.0), egui::vec2(40.0, 40.0));
+    let radius = if round { egui::CornerRadius::same(20) } else { RADIUS_S };
+    match picture {
+        Some(texture) => {
+            egui::Image::new(egui::load::SizedTexture::new(texture, thumb.size()))
+                .corner_radius(radius)
+                .paint_at(ui, thumb);
+        }
+        None => {
+            p.rect_filled(thumb, radius, ELEVATED);
+        }
+    }
+    let button_width = 150.0;
+    let left = thumb.right() + SPACE_M;
+    let right = rect.right() - button_width - SPACE_M;
+    let text_width = ((right - left) * if album.is_empty() { 1.0 } else { 0.55 }).max(40.0);
+    let first = text_line(ui, title, text_width, strong(TEXT_BODY - 0.5), TEXT, egui::Align::Min);
+    let second = text_line(ui, subtitle, text_width, font(TEXT_SMALL), TEXT_WEAK, egui::Align::Min);
+    let top = rect.center().y - (first.size().y + 2.0 + second.size().y) / 2.0;
+    let first_height = first.size().y;
+    p.galley(egui::pos2(left, top), first, TEXT);
+    p.galley(egui::pos2(left, top + first_height + 2.0), second, TEXT_WEAK);
+    if !album.is_empty() {
+        let column = egui::Rect::from_min_max(egui::pos2(left + text_width + SPACE_L, rect.top()), egui::pos2(right - 56.0, rect.bottom()));
+        let galley = text_line(ui, album, column.width().max(10.0), font(TEXT_SMALL), TEXT_WEAK, egui::Align::Min);
+        galley_in(p, column, galley, TEXT_WEAK);
+        let time = egui::Rect::from_min_max(egui::pos2(right - 52.0, rect.top()), egui::pos2(right, rect.bottom()));
+        let galley = text_line(ui, &format_duration(duration), 52.0, font(TEXT_SMALL), TEXT_WEAK, egui::Align::Max);
+        galley_in(p, time, galley, TEXT_WEAK);
+    }
+    // The action, or the wish's progress in its place.
+    let slot = egui::Rect::from_min_max(egui::pos2(rect.right() - button_width, rect.top() + 10.0), egui::pos2(rect.right() - SPACE_S, rect.bottom() - 10.0));
+    match wish {
+        Some(wish) if wish.pending() => {
+            let spinner = egui::Rect::from_center_size(slot.left_center() + egui::vec2(10.0, 0.0), egui::vec2(16.0, 16.0));
+            egui::Spinner::new().size(16.0).color(ACCENT).paint_at(ui, spinner);
+            let label = if wish.state == "loading" { "wird geladen…" } else { "angefragt…" };
+            let text = egui::Rect::from_min_max(egui::pos2(slot.left() + 26.0, slot.top()), slot.max);
+            galley_in(ui.painter(), text, text_line(ui, label, text.width(), font(TEXT_SMALL), TEXT_WEAK, egui::Align::Min), TEXT_WEAK);
+            false
+        }
+        Some(wish) if wish.state == "done" => {
+            let label = if wish.kind == "artist" { "Lidarr lädt" } else { "auf dem Server" };
+            let tick = slot.left_center() + egui::vec2(8.0, 0.0);
+            p.add(egui::Shape::line(
+                vec![tick + egui::vec2(-5.0, 0.0), tick + egui::vec2(-1.5, 3.5), tick + egui::vec2(5.0, -4.0)],
+                stroke(2.0, ACCENT),
+            ));
+            let text = egui::Rect::from_min_max(egui::pos2(slot.left() + 22.0, slot.top()), slot.max);
+            galley_in(p, text, text_line(ui, label, text.width(), strong(TEXT_SMALL), ACCENT, egui::Align::Min), ACCENT);
+            false
+        }
+        Some(wish) if wish.state == "failed" => {
+            let label = format!("nicht gefunden{}", if wish.detail.is_empty() { String::new() } else { format!(" · {}", wish.detail) });
+            let response = ui.interact(slot, response.id.with("retry"), egui::Sense::click());
+            galley_in(p, slot, text_line(ui, &label, slot.width(), font(TEXT_SMALL), DANGER, egui::Align::Min), DANGER);
+            response.on_hover_text("Nochmal versuchen").clicked()
+        }
+        _ => {
+            let clicked = ui.interact(slot, response.id.with("wish"), egui::Sense::click());
+            let fill = if clicked.hovered() { accent_tint(0.3) } else { accent_tint(0.16) };
+            ui.painter().rect_filled(slot, BUTTON_RADIUS, fill);
+            let icon_at = slot.left_center() + egui::vec2(SPACE_M + 7.0, 0.0);
+            paint_icon(ui.painter(), Icon::Download, icon_at, 15.0, ACCENT);
+            let text = egui::Rect::from_min_max(egui::pos2(icon_at.x + 14.0, slot.top()), slot.max);
+            galley_in(ui.painter(), text, text_line(ui, action, text.width(), strong(TEXT_SMALL), ACCENT, egui::Align::Min), ACCENT);
+            clicked.clicked()
+        }
+    }
 }
 
 /// One choice in the speaker picker: name, kind, a mark on the active one.
@@ -1023,6 +1126,12 @@ enum Msg {
     ArtistTop(String, Vec<Song>),
     /// A request whose answer needs nothing done, e.g. a scrobble.
     Done,
+    /// Catalogue results for a query.
+    Catalogue(String, CatalogueHit),
+    /// A wish was sent (or not), filed under its key.
+    Wished(String, Result<Request, String>),
+    /// The server's wishes as they stand now.
+    Wishes(Vec<Request>),
     /// Music Assistant's speakers, or why they could not be listed.
     Speakers(Result<Vec<Speaker>, String>),
     /// The queue went to this speaker, or did not.
@@ -1293,6 +1402,13 @@ struct App {
     now_playing: Option<Song>,
     /// Song downloads, running or done, oldest first, at most `STREAM_CACHE`.
     streams: Vec<(String, Arc<Download>)>,
+    /// The catalogue's answer to the current search.
+    catalogue: Option<CatalogueHit>,
+    /// Wishes sent from this window, by `wish_key`; when they were last checked;
+    /// when the search should run again because something arrived.
+    wishes: HashMap<String, Request>,
+    wishes_checked: f64,
+    refresh_search_at: Option<f64>,
     /// The speaker picker is open; the speakers it found; where music plays now.
     speakers_open: bool,
     speakers: Option<Result<Vec<Speaker>, String>>,
@@ -1376,6 +1492,10 @@ impl App {
             now_playing: None,
             queue: Vec::new(),
             streams: Vec::new(),
+            catalogue: None,
+            wishes: HashMap::new(),
+            wishes_checked: 0.0,
+            refresh_search_at: None,
             speakers_open: false,
             speakers: None,
             casting: None,
@@ -1644,9 +1764,14 @@ impl App {
         }
         self.navigate(ctx, View::Search);
         self.ready.search = false;
+        let catalogue_query = query.clone();
         self.spawn(ctx, move |client| match client.search(&query) {
             Ok(hit) => Msg::Search(query, hit),
             Err(error) => Msg::Error(error),
+        });
+        // The catalogue is extra: without an answer the section just stays away.
+        self.spawn(ctx, move |client| {
+            Msg::Catalogue(catalogue_query.clone(), client.catalogue_search(&catalogue_query).unwrap_or_default())
         });
     }
 
@@ -1915,7 +2040,9 @@ impl App {
         let id = cover_id.to_string();
         self.spawn(ctx, move |client| {
             // "cat:" and "artist:" keys are pictures from outside the server.
-            let fetched = if let Some(rest) = id.strip_prefix(CATALOGUE) {
+            let fetched = if let Some(url) = id.strip_prefix(URL_PICTURE) {
+                client.picture(url)
+            } else if let Some(rest) = id.strip_prefix(CATALOGUE) {
                 let (artist, album) = rest.split_once(SEP).unwrap_or((rest, ""));
                 client.catalogue_cover(artist, album)
             } else if let Some(rest) = id.strip_prefix(ARTIST_IMAGE) {
@@ -1965,6 +2092,39 @@ impl App {
                     self.ready.albums = true;
                 }
                 Msg::Done => {}
+                Msg::Catalogue(query, hit) => {
+                    if query == self.search.trim() {
+                        self.catalogue = Some(hit);
+                    }
+                }
+                Msg::Wished(key, Ok(request)) => {
+                    self.wishes.insert(key, request);
+                }
+                Msg::Wished(key, Err(error)) => {
+                    self.wishes.remove(&key);
+                    self.status = Some(error);
+                }
+                Msg::Wishes(requests) => {
+                    let mut arrived = Vec::new();
+                    for request in requests {
+                        let key = match request.kind.as_str() {
+                            "track" => wish_key(&request.artist, &request.title),
+                            _ => wish_key(&request.name, ""),
+                        };
+                        let was_pending = self.wishes.get(&key).is_some_and(Request::pending);
+                        if was_pending && request.state == "done" && request.kind == "track" {
+                            arrived.push(request.title.clone());
+                        }
+                        if self.wishes.contains_key(&key) {
+                            self.wishes.insert(key, request);
+                        }
+                    }
+                    if let Some(title) = arrived.first() {
+                        self.notice = Some(format!("„{title}“ ist jetzt auf dem Server"));
+                        // New songs show up in the library results once Navidrome saw them.
+                        self.refresh_search_at = Some(ctx.input(|i| i.time) + 4.0);
+                    }
+                }
                 Msg::Speakers(found) => self.speakers = Some(found),
                 Msg::Cast(Ok(name)) => {
                     self.casting = Some(name.clone());
@@ -3032,6 +3192,86 @@ impl App {
         ui.allocate_space(egui::vec2(ui.available_width(), hero.bottom() - ui.cursor().top()));
     }
 
+    /// Below the library's results: what the catalogue has that the library
+    /// does not, each with a button to fetch it to the server.
+    fn catalogue_section(&mut self, ctx: &egui::Context, ui: &mut egui::Ui, mine: &SearchHit) {
+        let Some(catalogue) = self.catalogue.clone() else {
+            return;
+        };
+        let have: HashSet<String> = mine.songs.iter().map(|song| wish_key(&song.artist, &song.title)).collect();
+        let known: HashSet<String> = mine.artists.iter().map(|artist| wish_key(&artist.name, "")).collect();
+        let tracks: Vec<CatalogueTrack> = catalogue
+            .tracks
+            .into_iter()
+            .filter(|track| !have.contains(&wish_key(&track.artist, &track.title)))
+            .collect();
+        let artists: Vec<CatalogueArtist> = catalogue
+            .artists
+            .into_iter()
+            .filter(|artist| !known.contains(&wish_key(&artist.name, "")))
+            .collect();
+        if tracks.is_empty() && artists.is_empty() {
+            return;
+        }
+        ui.add_space(SPACE_XL);
+        ui.horizontal(|ui| {
+            section_heading(ui, "Im Katalog");
+            ui.add(egui::Label::new(
+                egui::RichText::new("noch nicht auf deinem Server · auf Wunsch geladen")
+                    .size(TEXT_SMALL)
+                    .color(TEXT_WEAK),
+            ));
+        });
+        ui.add_space(SPACE_XS);
+        for artist in &artists {
+            let key = wish_key(&artist.name, "");
+            let picture = format!("{URL_PICTURE}{}", artist.picture);
+            self.ensure_cover(ctx, &picture);
+            let texture = self.textures.get(&picture).map(|t| t.id());
+            let fans = if artist.fans >= 1000 {
+                format!("Künstler · {} Tsd. Fans", artist.fans / 1000)
+            } else {
+                "Künstler".to_owned()
+            };
+            if catalogue_row(ui, texture, true, &artist.name, &fans, "", 0, self.wishes.get(&key), "Alle Alben laden") {
+                self.send_wish(ctx, &artist.name, None);
+            }
+        }
+        for track in &tracks {
+            let key = wish_key(&track.artist, &track.title);
+            let picture = format!("{URL_PICTURE}{}", track.cover);
+            self.ensure_cover(ctx, &picture);
+            let texture = self.textures.get(&picture).map(|t| t.id());
+            if catalogue_row(
+                ui,
+                texture,
+                false,
+                &track.title,
+                &track.artist,
+                &track.album,
+                track.duration,
+                self.wishes.get(&key),
+                "Laden",
+            ) {
+                self.send_wish(ctx, &track.artist, Some(&track.title));
+            }
+        }
+    }
+
+    /// Ask the server for a track or (without `title`) all of an artist's albums.
+    fn send_wish(&mut self, ctx: &egui::Context, artist: &str, title: Option<&str>) {
+        let key = wish_key(artist, title.unwrap_or_default());
+        self.wishes.insert(
+            key.clone(),
+            Request {
+                state: "queued".into(),
+                ..Default::default()
+            },
+        );
+        let (artist, title) = (artist.to_owned(), title.map(str::to_owned));
+        self.spawn(ctx, move |client| Msg::Wished(key, client.wish(&artist, title.as_deref())));
+    }
+
     fn album_grid(&mut self, ctx: &egui::Context, ui: &mut egui::Ui) {
         let albums = self.albums.clone();
         if albums.is_empty() {
@@ -3186,6 +3426,7 @@ impl App {
             ui.add_space(SPACE_XS);
             self.song_list(ctx, ui, &hit.songs, Columns::BOTH);
         }
+        self.catalogue_section(ctx, ui, &hit);
     }
 
     fn album_view(&mut self, ctx: &egui::Context, ui: &mut egui::Ui) {
@@ -3573,6 +3814,21 @@ impl App {
 impl eframe::App for App {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.pump(ctx);
+        // Wishes on their way are checked every few seconds.
+        let now = ctx.input(|i| i.time);
+        if self.wishes.values().any(Request::pending) {
+            if now - self.wishes_checked > 4.0 {
+                self.wishes_checked = now;
+                self.spawn(ctx, |client| Msg::Wishes(client.requests().unwrap_or_default()));
+            }
+            ctx.request_repaint_after(std::time::Duration::from_secs(1));
+        }
+        if self.refresh_search_at.is_some_and(|at| now >= at) {
+            self.refresh_search_at = None;
+            if matches!(self.view, View::Search) {
+                self.run_search(ctx);
+            }
+        }
         // History by keyboard (⌘[ ⌘] or ⌘← ⌘→) and by the mouse's side buttons.
         let (back, forward) = ctx.input(|i| {
             let command = i.modifiers.command;
