@@ -7,6 +7,8 @@
 set -e
 cd "$(dirname "$0")/.."
 export PATH="$HOME/.cargo/bin:$PATH"
+# One deployment target for Rust and the C parts (aws-lc), or the link fails.
+export IPHONEOS_DEPLOYMENT_TARGET=16.0
 KIND="${1:-sim}"
 case "$KIND" in
   sim) TARGET=aarch64-apple-ios-sim ;;

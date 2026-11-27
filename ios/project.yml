@@ -1,0 +1,33 @@
+# The iPhone shell: an app target whose executable is the Rust build.
+# xcodegen turns this into klang.xcodeproj (scripts/install-iphone.sh does both).
+name: klang
+options:
+  bundleIdPrefix: cloud.laudinger
+  deploymentTarget:
+    iOS: "16.0"
+targets:
+  klang:
+    type: application
+    platform: iOS
+    sources:
+      - klang
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: cloud.laudinger.klang
+        PRODUCT_NAME: klang
+        MARKETING_VERSION: "0.1.0"
+        CURRENT_PROJECT_VERSION: "1"
+        CODE_SIGN_STYLE: Automatic
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        TARGETED_DEVICE_FAMILY: "1,2"
+        ENABLE_BITCODE: NO
+        GENERATE_INFOPLIST_FILE: NO
+        INFOPLIST_FILE: klang/Info.plist
+    # After linking, before signing: the placeholder executable is swapped
+    # for the Rust build, and Xcode then signs the real app.
+    postBuildScripts:
+      - name: Use the Rust build as the executable
+        basedOnDependencyAnalysis: false
+        script: |
+          set -e
+          cp "$SRCROOT/../target/aarch64-apple-ios/release/klang" "$TARGET_BUILD_DIR/$EXECUTABLE_PATH"
