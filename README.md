@@ -1,0 +1,57 @@
+# klang
+
+A small, fast, native music client for **Navidrome** and any other
+**Subsonic/OpenSubsonic** server. Written in Rust with egui — one window,
+no browser engine, no web app, ~10 MB.
+
+It exists because desktop Subsonic clients either cannot talk to a server that
+sits behind an authenticating reverse proxy, or carry a whole Chromium with
+them. klang sends the proxy's headers itself.
+
+## Features
+
+- Library browsing: albums (grid with covers), artists, playlists, search
+- Album and playlist views with track numbers, duration and one-click play
+- Cover art, loaded lazily and cached as GPU textures
+- Plays MP3, FLAC, Ogg/Vorbis, WAV and AAC (Symphonia via rodio)
+- **Two auth layers**, because self-hosted servers usually sit behind a proxy:
+  - Subsonic token auth (`u`/`t`/`s`) for Navidrome itself
+  - an optional static header (`X-Api-Key`) and/or HTTP Basic for the proxy
+- Settings stored in `~/Library/Application Support/klang/settings.json`
+- All network and audio work on background threads; the UI never blocks
+
+## Build
+
+```bash
+cargo build --release
+./target/release/klang
+```
+
+macOS: the binary is unsigned; `xattr -cr target/release/klang` if Gatekeeper
+complains.
+
+## Connect
+
+Fill in the server URL, your Navidrome user and password. If a reverse proxy
+asks for its own credentials first, add them too:
+
+| Field | Meaning |
+| --- | --- |
+| Server | `https://music.example.org` (no trailing slash needed) |
+| Benutzer / Passwort | Navidrome login |
+| API-Key | sent as `X-Api-Key` on every request |
+| Basic Auth | sent as `Authorization: Basic …` when set |
+
+## Status
+
+Early but usable. The next things worth adding:
+
+- queue with next/previous and shuffle
+- seek bar and gapless playback
+- offline cache
+- scrobbling
+- artist images (currently album covers only)
+
+## License
+
+MIT
