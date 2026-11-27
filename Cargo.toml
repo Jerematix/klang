@@ -5,8 +5,11 @@ edition = "2021"
 description = "A fast, native music client for Navidrome/Subsonic with custom headers"
 license = "MIT"
 
+[lib]
+# rlib for the desktop binary, cdylib for the Android APK.
+crate-type = ["rlib", "cdylib"]
+
 [dependencies]
-eframe = { version = "0.32", default-features = false, features = ["default_fonts", "glow"] }
 egui = "0.32"
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
 md5 = "0.8"
@@ -15,6 +18,56 @@ rodio = "0.21"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 dirs = "6"
+
+# Desktop draws with OpenGL; phones with wgpu (Metal on iOS, Vulkan/GLES on
+# Android), and Android starts through a NativeActivity.
+[target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
+eframe = { version = "0.32", default-features = false, features = ["default_fonts", "glow"] }
+
+[target.'cfg(target_os = "android")'.dependencies]
+eframe = { version = "0.32", default-features = false, features = ["default_fonts", "wgpu", "android-native-activity"] }
+android_logger = "0.15"
+# No JVM to ask for the system's certificates: TLS checks against Mozilla's roots.
+rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std"] }
+webpki-roots = "1"
+log = "0.4"
+# eframe's wgpu comes without graphics backends; Android draws with Vulkan, or GLES.
+wgpu = { version = "25", default-features = false, features = ["vulkan", "gles", "wgsl"] }
+# The same winit eframe runs on, for the NativeActivity handle.
+winit = { version = "0.30", default-features = false, features = ["android-native-activity", "rwh_06"] }
+
+[target.'cfg(target_os = "ios")'.dependencies]
+eframe = { version = "0.32", default-features = false, features = ["default_fonts", "wgpu"] }
+wgpu = { version = "25", default-features = false, features = ["metal", "wgsl"] }
+# winit's window predates UIScene; it is handed to the scene by hand (see attach_to_scene).
+objc2 = "0.6"
+raw-window-handle = "0.6"
+
+[package.metadata.android]
+package = "cloud.laudinger.klang"
+apk_name = "klang"
+assets = "assets/android"
+resources = "assets/android-res"
+build_targets = ["aarch64-linux-android"]
+
+[package.metadata.android.sdk]
+min_sdk_version = 26
+target_sdk_version = 34
+
+[package.metadata.android.application]
+label = "klang"
+icon = "@mipmap/ic_launcher"
+theme = "@android:style/Theme.DeviceDefault.NoActionBar"
+
+[package.metadata.android.application.activity]
+config_changes = "orientation|screenSize|keyboardHidden|screenLayout|uiMode"
+launch_mode = "singleTask"
+
+[[package.metadata.android.uses_permission]]
+name = "android.permission.INTERNET"
+
+[[package.metadata.android.uses_permission]]
+name = "android.permission.WAKE_LOCK"
 
 [profile.release]
 opt-level = 2

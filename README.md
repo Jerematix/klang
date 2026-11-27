@@ -84,6 +84,33 @@ complains.
 `cargo test` renders the real UI headlessly into `target/preview/*.png`, which
 is how layout changes get checked without opening a window.
 
+## Phone (Android and iPhone)
+
+The same app runs on phones; below 600 pt width it lays itself out with tabs,
+a mini player and a full-screen player.
+
+Android (APK, sideloaded; needs the Android SDK/NDK and `cargo install cargo-apk`):
+
+```bash
+export PATH=~/.cargo/bin:$PATH ANDROID_HOME=~/Library/Android/sdk
+export ANDROID_NDK_ROOT=$(ls -d ~/Library/Android/sdk/ndk/* | tail -1)
+export CARGO_APK_RELEASE_KEYSTORE=~/.android/klang-release.keystore
+export CARGO_APK_RELEASE_KEYSTORE_PASSWORD="$(cat ~/.android/klang-release.pass)"
+cargo apk build --release --lib       # -> target/release/apk/klang.apk
+```
+
+Keep the keystore: an update installs over the old app only with the same key.
+
+iPhone:
+
+```bash
+./scripts/make-ios.sh sim       # Simulator build, target/ios/sim/klang.app
+./scripts/make-ios.sh device    # a real iPhone; needs KLANG_IOS_IDENTITY and KLANG_IOS_PROFILE
+```
+
+On iOS 27 winit's window is attached to the UIScene by hand (`attach_to_scene`);
+on Android TLS uses Mozilla's roots, as the system store needs the JVM.
+
 ## Connect
 
 Fill in the server URL, your Navidrome user and password. If a reverse proxy

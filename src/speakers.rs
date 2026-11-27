@@ -38,7 +38,7 @@ impl MusicAssistant {
                 .collect(),
             basic: (!settings.basic_user.is_empty())
                 .then(|| (settings.basic_user.clone(), settings.basic_password.clone())),
-            http: reqwest::blocking::Client::builder()
+            http: crate::api::http_builder()
                 .timeout(std::time::Duration::from_secs(15))
                 .build()
                 .unwrap_or_default(),

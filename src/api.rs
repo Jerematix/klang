@@ -217,7 +217,7 @@ impl Client {
     }
 
     pub fn new(settings: Settings) -> Result<Self, String> {
-        let http = reqwest::blocking::Client::builder()
+        let http = http_builder()
             .timeout(Duration::from_secs(60))
             .connect_timeout(Duration::from_secs(10))
             .user_agent("klang/0.1")
@@ -821,6 +821,27 @@ fn first_artist(artist: &str) -> String {
         .min()
         .unwrap_or(artist.len());
     artist[..cut].trim().to_owned()
+}
+
+/// An HTTP client builder that works everywhere. On Android the system's
+/// certificate store is reachable only through the JVM, which a native-only
+/// app does not set up, so TLS is checked against Mozilla's root list there.
+pub fn http_builder() -> reqwest::blocking::ClientBuilder {
+    let builder = reqwest::blocking::Client::builder();
+    #[cfg(target_os = "android")]
+    let builder = {
+        let mut roots = rustls::RootCertStore::empty();
+        roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+        let provider = std::sync::Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+        match rustls::ClientConfig::builder_with_provider(provider)
+            .with_safe_default_protocol_versions()
+            .map(|config| config.with_root_certificates(roots).with_no_client_auth())
+        {
+            Ok(config) => builder.tls_backend_preconfigured(config),
+            Err(_) => builder,
+        }
+    };
+    builder
 }
 
 /// Lowercase letters and digits only, accents folded: "Kölsch" ~ "kolsch".

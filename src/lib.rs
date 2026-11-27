@@ -90,6 +90,7 @@ const LOGIN_WIDTH: f32 = 384.0;
 
 const RADIUS_S: egui::CornerRadius = egui::CornerRadius::same(6);
 const RADIUS_M: egui::CornerRadius = egui::CornerRadius::same(8);
+const RADIUS_L: egui::CornerRadius = egui::CornerRadius::same(12);
 const RADIUS_XL: egui::CornerRadius = egui::CornerRadius::same(16);
 const PILL: egui::CornerRadius = egui::CornerRadius::same(20);
 /// Buttons and the search field share the inputs' family of radii.
@@ -322,7 +323,21 @@ fn paint_icon(p: &egui::Painter, icon: Icon, center: egui::Pos2, size: f32, colo
                 }
                 p.add(egui::Shape::mesh(mesh));
             } else {
-                p.add(egui::Shape::closed_line(outline, egui::Stroke::new(0.085 * size, color)));
+                // Two arcs and a point: the formula's curve has a cusp that
+                // strokes badly, so the outline is drawn by hand.
+                let arc = |cx: f32, from: f32, to: f32| -> Vec<egui::Pos2> {
+                    (0..=14)
+                        .map(|step| {
+                            let angle = egui::lerp(from..=to, step as f32 / 14.0).to_radians();
+                            at(cx + 0.2 * angle.cos(), -0.12 + 0.2 * angle.sin())
+                        })
+                        .collect()
+                };
+                let mut points = vec![at(0.0, 0.38)];
+                points.extend(arc(-0.18, 140.0, 360.0 - 20.0 + 20.0));
+                points.extend(arc(0.18, 180.0, 400.0));
+                points.push(at(0.0, 0.38));
+                p.add(egui::Shape::line(points, egui::Stroke::new(0.085 * size, color)));
             }
         }
         Icon::Settings => {
@@ -684,6 +699,28 @@ fn human_error(raw: &str) -> &'static str {
     } else {
         "Anfrage fehlgeschlagen"
     }
+}
+
+/// Below this window width klang lays itself out for a phone.
+const PHONE_WIDTH: f32 = 600.0;
+/// Content narrower than this drops the artist and album columns.
+const NARROW: f32 = 520.0;
+const PHONE_BAR: f32 = 52.0;
+const PHONE_TABS: f32 = 58.0;
+const PHONE_MINI: f32 = 60.0;
+
+fn is_phone(ctx: &egui::Context) -> bool {
+    ctx.screen_rect().width() < PHONE_WIDTH
+}
+
+/// Room for the status bar and the home indicator on an iPhone, which egui
+/// draws under; nothing elsewhere.
+fn safe_top() -> f32 {
+    if cfg!(target_os = "ios") { 48.0 } else if cfg!(target_os = "android") { 34.0 } else { 0.0 }
+}
+
+fn safe_bottom() -> f32 {
+    if cfg!(target_os = "ios") { 24.0 } else if cfg!(target_os = "android") { 18.0 } else { 0.0 }
 }
 
 /// Recent places listed in the sidebar.
@@ -1196,6 +1233,8 @@ enum View {
     Search,
     Favorites,
     Queue,
+    /// The phone's full-screen player.
+    NowPlaying,
     ArtistAlbums { id: String, name: String },
     Album { id: String },
     Playlist { id: String, name: String },
@@ -1500,6 +1539,8 @@ struct App {
     refresh_search_at: Option<f64>,
     /// The settings popup is open.
     settings_open: bool,
+    /// The search field takes the keyboard on the next frame (the phone's search tab).
+    focus_search: bool,
     /// The speaker picker is open; the speakers it found; where music plays now.
     speakers_open: bool,
     speakers: Option<Result<Vec<Speaker>, String>>,
@@ -1550,13 +1591,23 @@ struct App {
     playback: Playback,
 }
 
+/// Where settings live when the platform hands us a directory (Android's
+/// app-internal storage); elsewhere the usual config directory.
+static DATA_DIR: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+
 fn settings_path() -> PathBuf {
-    let base = dirs::config_dir().unwrap_or_else(|| PathBuf::from("."));
+    let base = DATA_DIR
+        .get()
+        .cloned()
+        .or_else(dirs::config_dir)
+        .unwrap_or_else(|| PathBuf::from("."));
     base.join("klang").join("settings.json")
 }
 
 impl App {
     fn new(cc: &eframe::CreationContext<'_>) -> Self {
+        #[cfg(target_os = "ios")]
+        attach_to_scene(cc);
         install_style(&cc.egui_ctx);
         let settings: Settings = std::fs::read_to_string(settings_path())
             .ok()
@@ -1589,6 +1640,7 @@ impl App {
             wishes_checked: 0.0,
             refresh_search_at: None,
             settings_open: false,
+            focus_search: false,
             speakers_open: false,
             speakers: None,
             casting: None,
@@ -1926,7 +1978,8 @@ impl App {
             );
             return;
         };
-        let cells = cells(ui.available_width(), Columns::BOTH);
+        let columns = if ui.available_width() < NARROW { Columns { artist: false, album: false } } else { Columns::BOTH };
+        let cells = cells(ui.available_width(), columns);
         section_heading(ui, "Läuft gerade");
         song_header(ui, &cells);
         ui.spacing_mut().item_spacing.y = 0.0;
@@ -2222,6 +2275,7 @@ impl App {
             View::Search => "search".to_owned(),
             View::Favorites => "favorites".to_owned(),
             View::Queue => "queue".to_owned(),
+            View::NowPlaying => "now-playing".to_owned(),
             View::ArtistAlbums { id, .. } => format!("artist/{id}"),
             View::Album { id } => format!("album/{id}"),
             View::Playlist { id, .. } => format!("playlist/{id}"),
@@ -2409,10 +2463,195 @@ impl App {
             self.login_ui(ctx);
             return;
         }
+        if is_phone(ctx) {
+            self.phone_top_bar(ctx);
+            self.phone_bottom(ctx);
+            self.content_panel(ctx);
+            return;
+        }
         self.sidebar(ctx);
         self.top_bar(ctx);
         self.player_bar(ctx);
         self.content_panel(ctx);
+    }
+
+    // -- phone --------------------------------------------------------------
+
+    /// Back, search (or the view's place), settings.
+    fn phone_top_bar(&mut self, ctx: &egui::Context) {
+        egui::TopBottomPanel::top("phone-top")
+            .exact_height(PHONE_BAR + safe_top())
+            .frame(surface(BG, egui::Margin { left: 12, right: 12, top: safe_top() as i8, bottom: 0 }))
+            .show(ctx, |ui| {
+                ui.horizontal_centered(|ui| {
+                    ui.spacing_mut().item_spacing.x = SPACE_XS;
+                    if !self.back.is_empty() && history_button(ui, Icon::Back, "Zurück", true).clicked() {
+                        self.travel(ctx, -1);
+                    }
+                    self.search_field(ctx, ui);
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        let gear = icon_button(ui, Icon::Settings, "Einstellungen");
+                        if gear.clicked() {
+                            self.settings_open = !self.settings_open;
+                        }
+                        if self.settings_open {
+                            self.settings_panel(ctx, gear.rect);
+                        }
+                    });
+                });
+            });
+    }
+
+    /// The mini player over the tab bar.
+    fn phone_bottom(&mut self, ctx: &egui::Context) {
+        let mini = self.now_playing.is_some() && !matches!(self.view, View::NowPlaying);
+        let height = PHONE_TABS + safe_bottom() + if mini { PHONE_MINI } else { 0.0 };
+        egui::TopBottomPanel::bottom("phone-bottom")
+            .exact_height(height)
+            .frame(surface(ELEVATED, egui::Margin::ZERO))
+            .show(ctx, |ui| {
+                ui.spacing_mut().item_spacing = egui::vec2(0.0, 0.0);
+                let full = ui.max_rect();
+                ui.painter().hline(full.x_range(), full.top() + 0.5, stroke(1.0, border()));
+                if mini {
+                    let (rect, _) = ui.allocate_exact_size(egui::vec2(full.width(), PHONE_MINI), egui::Sense::hover());
+                    self.mini_player(ctx, ui, rect);
+                }
+                let (tabs, _) = ui.allocate_exact_size(egui::vec2(full.width(), PHONE_TABS), egui::Sense::hover());
+                self.phone_tabs(ctx, ui, tabs);
+            });
+    }
+
+    fn mini_player(&mut self, ctx: &egui::Context, ui: &mut egui::Ui, rect: egui::Rect) {
+        let Some(song) = self.now_playing.clone() else {
+            return;
+        };
+        // Progress as a hairline along the top.
+        let done = (self.playback.elapsed as f32 / song.duration.max(1) as f32).clamp(0.0, 1.0);
+        let line = egui::Rect::from_min_size(rect.left_top(), egui::vec2(rect.width() * done, 2.0));
+        ui.painter().rect_filled(line, 0.0, ACCENT);
+        let open = ui.interact(rect, ui.id().with("mini-open"), egui::Sense::click());
+        self.ensure_cover(ctx, &song.cover_art);
+        let thumb = egui::Rect::from_min_size(rect.left_top() + egui::vec2(SPACE_M, 8.0), egui::vec2(44.0, 44.0));
+        self.paint_cover(ui, &song.cover_art, thumb, RADIUS_S);
+        // Play/pause on the right, the heart beside it.
+        let play = egui::Rect::from_center_size(rect.right_center() - egui::vec2(SPACE_M + 20.0, 0.0), egui::vec2(40.0, 40.0));
+        let heart = egui::Rect::from_center_size(play.center() - egui::vec2(44.0, 0.0), egui::vec2(40.0, 40.0));
+        let left = thumb.right() + SPACE_M;
+        let width = (heart.left() - SPACE_S - left).max(10.0);
+        let title = text_line(ui, &song.title, width, strong(TEXT_BODY - 0.5), TEXT, egui::Align::Min);
+        let artist = text_line(ui, &song.artist, width, font(TEXT_SMALL), TEXT_WEAK, egui::Align::Min);
+        let top = rect.center().y - (title.size().y + artist.size().y) / 2.0;
+        let height = title.size().y;
+        ui.painter().galley(egui::pos2(left, top), title, TEXT);
+        ui.painter().galley(egui::pos2(left, top + height), artist, TEXT_WEAK);
+        let hearted = self.hearts.contains(&song.id);
+        let tap_heart = ui.interact(heart, ui.id().with("mini-heart"), egui::Sense::click());
+        paint_icon(ui.painter(), if hearted { Icon::Heart } else { Icon::HeartOutline }, heart.center(), 20.0, if hearted { ACCENT } else { TEXT_WEAK });
+        let tap_play = ui.interact(play, ui.id().with("mini-play"), egui::Sense::click());
+        if self.playback.loading {
+            egui::Spinner::new().size(20.0).color(ACCENT).paint_at(ui, play.shrink(10.0));
+        } else {
+            paint_icon(ui.painter(), if self.playback.playing { Icon::Pause } else { Icon::Play }, play.center(), 24.0, TEXT);
+        }
+        if tap_heart.clicked() {
+            self.toggle_heart(ctx, &song.id);
+        } else if tap_play.clicked() {
+            if self.playback.active {
+                self.player.toggle();
+            } else {
+                self.play(ctx, &song);
+            }
+        } else if open.clicked() {
+            self.navigate(ctx, View::NowPlaying);
+        }
+    }
+
+    fn phone_tabs(&mut self, ctx: &egui::Context, ui: &mut egui::Ui, rect: egui::Rect) {
+        let tabs = [
+            (Icon::Albums, "Alben", View::Albums),
+            (Icon::Artists, "Künstler", View::Artists),
+            (Icon::Search, "Suche", View::Search),
+            (Icon::Playlists, "Playlists", View::Playlists),
+            (Icon::Heart, "Herzen", View::Favorites),
+        ];
+        let width = rect.width() / tabs.len() as f32;
+        for (index, (icon, label, target)) in tabs.into_iter().enumerate() {
+            let cell = egui::Rect::from_min_size(rect.left_top() + egui::vec2(width * index as f32, 0.0), egui::vec2(width, rect.height()));
+            let response = ui.interact(cell, ui.id().with(("tab", index)), egui::Sense::click());
+            let selected = std::mem::discriminant(&self.view) == std::mem::discriminant(&target);
+            let color = if selected { ACCENT } else { TEXT_WEAK };
+            paint_icon(ui.painter(), icon, cell.center() - egui::vec2(0.0, 9.0), 20.0, color);
+            let text = ui.painter().layout_no_wrap(label.to_owned(), font(TEXT_CAPTION), color);
+            ui.painter().galley(cell.center() + egui::vec2(-text.size().x / 2.0, 5.0), text, color);
+            if response.clicked() {
+                if matches!(target, View::Search) {
+                    self.focus_search = true;
+                }
+                self.navigate(ctx, target);
+            }
+        }
+    }
+
+    /// The full-screen player: big cover, title, heart, the transport.
+    fn now_playing_view(&mut self, ctx: &egui::Context, ui: &mut egui::Ui) {
+        let Some(song) = self.now_playing.clone() else {
+            empty_state(ui, Icon::Note, "Nichts läuft", "Tipp auf einen Titel, um ihn zu spielen.");
+            return;
+        };
+        self.ensure_cover(ctx, &song.cover_art);
+        if let Some(tint) = self.tints.get(&song.cover_art).copied() {
+            header_glow(ui, tint, ui.available_width());
+        }
+        let width = ui.available_width();
+        let side = (width - SPACE_L * 2.0).min(420.0);
+        ui.add_space(SPACE_L);
+        let (row, _) = ui.allocate_exact_size(egui::vec2(width, side), egui::Sense::hover());
+        let cover = egui::Rect::from_center_size(row.center(), egui::vec2(side, side));
+        ui.painter().add(
+            egui::Shadow { offset: [0, 16], blur: 40, spread: 0, color: egui::Color32::from_black_alpha(140) }
+                .as_shape(cover, RADIUS_L),
+        );
+        self.paint_cover(ui, &song.cover_art, cover, RADIUS_L);
+        ui.add_space(SPACE_XL);
+        // Title and artist on the left, the heart on the right.
+        let (line, _) = ui.allocate_exact_size(egui::vec2(width, 56.0), egui::Sense::hover());
+        let block = egui::Rect::from_center_size(line.center(), egui::vec2(side, line.height()));
+        let heart = egui::Rect::from_center_size(block.right_center() - egui::vec2(20.0, 0.0), egui::vec2(40.0, 40.0));
+        let text_width = heart.left() - block.left() - SPACE_S;
+        let title = text_line(ui, &song.title, text_width, strong(TEXT_HEADING - 4.0), TEXT, egui::Align::Min);
+        let artist = text_line(ui, &song.artist, text_width, font(TEXT_BODY), TEXT_WEAK, egui::Align::Min);
+        let title_height = title.size().y;
+        ui.painter().galley(block.left_top(), title, TEXT);
+        ui.painter().galley(block.left_top() + egui::vec2(0.0, title_height + 2.0), artist, TEXT_WEAK);
+        let hearted = self.hearts.contains(&song.id);
+        if ui.interact(heart, ui.id().with("np-heart"), egui::Sense::click()).clicked() {
+            self.toggle_heart(ctx, &song.id);
+        }
+        paint_icon(ui.painter(), if hearted { Icon::Heart } else { Icon::HeartOutline }, heart.center(), 26.0, if hearted { ACCENT } else { TEXT });
+        ui.add_space(SPACE_L);
+        // The same transport as the desktop bar, in a box as wide as the cover.
+        let (area, _) = ui.allocate_exact_size(egui::vec2(width, 110.0), egui::Sense::hover());
+        let mut transport = ui.new_child(egui::UiBuilder::new().max_rect(egui::Rect::from_center_size(area.center(), egui::vec2(side, area.height()))));
+        self.transport_ui(ctx, &mut transport);
+        ui.add_space(SPACE_L);
+        ui.horizontal(|ui| {
+            ui.add_space((width - side) / 2.0);
+            if icon_button(ui, Icon::Queue, "Warteschlange").clicked() {
+                self.navigate(ctx, View::Queue);
+            }
+            ui.add_space(side - CONTROL * 2.0 - SPACE_S);
+            let cast = icon_button(ui, Icon::Cast, "Auf Lautsprecher abspielen");
+            if cast.clicked() {
+                self.speakers_open = !self.speakers_open;
+                if self.speakers_open {
+                    self.load_speakers();
+                }
+            }
+            if self.speakers_open {
+                self.speaker_picker(ctx, cast.rect);
+            }
+        });
     }
 
     // -- login --------------------------------------------------------------
@@ -2719,6 +2958,9 @@ impl App {
             16.0,
             TEXT_WEAK,
         );
+        if std::mem::take(&mut self.focus_search) {
+            response.request_focus();
+        }
         let enter = response.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
         if enter {
             self.typed_at = None;
@@ -3248,7 +3490,8 @@ impl App {
                     .auto_shrink([false, false])
                     .show(ui, |ui| {
                         ui.spacing_mut().item_spacing = egui::vec2(SPACE_S, SPACE_S);
-                        surface(egui::Color32::TRANSPARENT, egui::Margin { left: 24, right: 24, top: 16, bottom: 32 })
+                        let side = if is_phone(ctx) { 16 } else { 24 };
+                        surface(egui::Color32::TRANSPARENT, egui::Margin { left: side, right: side, top: 16, bottom: 32 })
                             .show(ui, |ui| self.content(ctx, ui));
                     });
             });
@@ -3271,6 +3514,7 @@ impl App {
             }
             View::Search => self.search_view(ctx, ui),
             View::Queue => self.queue_view(ctx, ui),
+            View::NowPlaying => self.now_playing_view(ctx, ui),
             View::Favorites => {
                 let count = self.ready.songs.then(|| self.songs.len().to_string());
                 view_heading(ui, "Lieblingssongs", count);
@@ -3738,6 +3982,10 @@ impl App {
         songs: &[Song],
     ) {
         self.ensure_cover(ctx, cover_id);
+        if ui.available_width() < NARROW {
+            self.detail_header_stacked(ctx, ui, cover_id, kind, title, meta, songs);
+            return;
+        }
         if let Some(tint) = self.tints.get(cover_id).copied() {
             header_glow(ui, tint, HEADER_COVER);
         }
@@ -3794,7 +4042,58 @@ impl App {
         ));
     }
 
+    /// The detail header on a phone: the cover centered on top, then kind,
+    /// title, meta and the play buttons, all centered.
+    #[allow(clippy::too_many_arguments)]
+    fn detail_header_stacked(
+        &mut self,
+        ctx: &egui::Context,
+        ui: &mut egui::Ui,
+        cover_id: &str,
+        kind: &str,
+        title: &str,
+        meta: &[String],
+        songs: &[Song],
+    ) {
+        let width = ui.available_width();
+        let side = (width * 0.7).min(260.0);
+        if let Some(tint) = self.tints.get(cover_id).copied() {
+            header_glow(ui, tint, side + 120.0);
+        }
+        let (row, _) = ui.allocate_exact_size(egui::vec2(width, side), egui::Sense::hover());
+        let cover = egui::Rect::from_center_size(row.center(), egui::vec2(side, side));
+        ui.painter().add(
+            egui::Shadow { offset: [0, 12], blur: 32, spread: 0, color: egui::Color32::from_black_alpha(120) }
+                .as_shape(cover, RADIUS_M),
+        );
+        self.paint_cover(ui, cover_id, cover, RADIUS_M);
+        ui.add_space(SPACE_L);
+        ui.vertical_centered(|ui| {
+            ui.spacing_mut().item_spacing.y = SPACE_XS;
+            ui.add(egui::Label::new(egui::RichText::new(kind.to_uppercase()).font(strong(TEXT_CAPTION)).color(ACCENT)));
+            let mut job = egui::text::LayoutJob::simple(title.to_owned(), strong(TEXT_HEADING), TEXT, width);
+            job.wrap.max_rows = 2;
+            job.halign = egui::Align::Center;
+            ui.add(egui::Label::new(job));
+            for (index, line) in meta.iter().enumerate() {
+                let color = if index == 0 && meta.len() > 1 { TEXT } else { TEXT_WEAK };
+                ui.add(egui::Label::new(egui::RichText::new(line).size(TEXT_SMALL + 0.5).color(color)));
+            }
+        });
+        if !songs.is_empty() {
+            ui.add_space(SPACE_M);
+            let buttons = 168.0 + SPACE_S + CONTROL;
+            ui.horizontal(|ui| {
+                ui.add_space(((width - buttons) / 2.0).max(0.0));
+                self.play_buttons(ctx, ui, songs);
+            });
+        }
+        ui.add_space(SPACE_S);
+    }
+
     fn song_list(&mut self, ctx: &egui::Context, ui: &mut egui::Ui, songs: &[Song], columns: Columns) {
+        // A phone's width has room for title and length only.
+        let columns = if ui.available_width() < NARROW { Columns { artist: false, album: false } } else { columns };
         let cells = cells(ui.available_width(), columns);
         song_header(ui, &cells);
         ui.spacing_mut().item_spacing.y = 0.0;
@@ -4052,8 +4351,45 @@ impl App {
     }
 }
 
+/// iOS 27 only shows windows that belong to a UIScene, and winit 0.30 makes
+/// its window without one: attach it to the app's scene and show it.
+#[cfg(target_os = "ios")]
+fn attach_to_scene(frame: &impl raw_window_handle::HasWindowHandle) {
+    use objc2::rc::Retained;
+    use objc2::runtime::AnyObject;
+    use objc2::{class, msg_send};
+    use raw_window_handle::RawWindowHandle;
+    let Ok(handle) = frame.window_handle() else {
+        return;
+    };
+    let RawWindowHandle::UiKit(uikit) = handle.as_raw() else {
+        return;
+    };
+    unsafe {
+        let view = uikit.ui_view.as_ptr() as *mut AnyObject;
+        let window: *mut AnyObject = msg_send![view, window];
+        if window.is_null() {
+            return;
+        }
+        let current: *mut AnyObject = msg_send![window, windowScene];
+        if !current.is_null() {
+            return;
+        }
+        let application: *mut AnyObject = msg_send![class!(UIApplication), sharedApplication];
+        let scenes: *mut AnyObject = msg_send![application, connectedScenes];
+        let scene: Option<Retained<AnyObject>> = msg_send![scenes, anyObject];
+        if let Some(scene) = scene {
+            let _: () = msg_send![window, setWindowScene: &*scene];
+            let _: () = msg_send![window, makeKeyAndVisible];
+        }
+    }
+}
+
 impl eframe::App for App {
+
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        #[cfg(target_os = "ios")]
+        attach_to_scene(_frame);
         self.pump(ctx);
         // Wishes on their way are checked every few seconds.
         let now = ctx.input(|i| i.time);
@@ -4146,6 +4482,8 @@ impl eframe::App for App {
             self.skip(ctx, 1);
         }
         self.draw(ctx);
+        #[cfg(target_os = "android")]
+        sync_soft_keyboard(ctx);
         // The bars in the logo and the playing row dance at about 25 frames a second.
         if self.playback.playing {
             ctx.request_repaint_after(std::time::Duration::from_millis(40));
@@ -4168,7 +4506,49 @@ fn window_icon() -> egui::IconData {
     }
 }
 
-/// The desktop app: one window with sidebar, content and player.
+/// The running activity, to raise the on-screen keyboard: NativeActivity does
+/// not do that by itself when a text field takes focus.
+#[cfg(target_os = "android")]
+static ANDROID_APP: std::sync::OnceLock<winit::platform::android::activity::AndroidApp> = std::sync::OnceLock::new();
+
+/// Show the keyboard while egui wants text, hide it after.
+#[cfg(target_os = "android")]
+fn sync_soft_keyboard(ctx: &egui::Context) {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    static SHOWN: AtomicBool = AtomicBool::new(false);
+    let wanted = ctx.output(|output| output.ime.is_some());
+    if wanted != SHOWN.load(Ordering::Relaxed) {
+        if let Some(app) = ANDROID_APP.get() {
+            if wanted {
+                app.show_soft_input(true);
+            } else {
+                app.hide_soft_input(true);
+            }
+        }
+        SHOWN.store(wanted, Ordering::Relaxed);
+    }
+}
+
+/// Android's entry point: the same app, laid out for the phone by its width.
+#[cfg(target_os = "android")]
+#[no_mangle]
+fn android_main(app: winit::platform::android::activity::AndroidApp) {
+    android_logger::init_once(android_logger::Config::default().with_max_level(log::LevelFilter::Info));
+    if let Some(dir) = app.internal_data_path() {
+        let _ = DATA_DIR.set(dir);
+    }
+    let _ = ANDROID_APP.set(app.clone());
+    let options = eframe::NativeOptions {
+        android_app: Some(app),
+        ..Default::default()
+    };
+    if let Err(error) = eframe::run_native("klang", options, Box::new(|cc| Ok(Box::new(App::new(cc))))) {
+        log::error!("klang: {error}");
+    }
+}
+
+/// The desktop app (and the iPhone, which starts the same binary): one window
+/// with sidebar, content and player, or the phone layout when narrow.
 pub fn run_desktop() -> eframe::Result<()> {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()

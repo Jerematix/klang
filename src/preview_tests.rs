@@ -234,6 +234,7 @@ impl Shot {
             wishes_checked: 0.0,
             refresh_search_at: None,
             settings_open: false,
+            focus_search: false,
             speakers_open: false,
             speakers: None,
             casting: None,
@@ -831,4 +832,59 @@ fn preview_search_and_status() {
     shot.app.stream_pending = true;
     shot.loading = true;
     shot.shot("20-min-loading-song", None);
+}
+
+const PHONE: egui::Vec2 = egui::vec2(393.0, 852.0);
+
+#[test]
+fn preview_phone() {
+    let mut shot = Shot::new(PHONE);
+    let all = library();
+    shot.scene(PHONE);
+    shot.covers(&ids(&album_ids(&all)));
+    shot.app.albums = all.clone();
+    shot.app.now_playing = Some(tracks()[2].clone());
+    shot.app.queue = tracks();
+    shot.app.hearts = ["s-3".to_string()].into();
+    shot.playing = Some(true);
+    shot.shot("30-phone-albums", None);
+
+    shot.scene(PHONE);
+    shot.covers(&ids(&album_ids(&all)));
+    shot.app.view = View::Album { id: "al-1".into() };
+    shot.app.back = vec![View::Albums];
+    shot.app.album = Some(all[0].clone());
+    shot.app.songs = tracks();
+    shot.app.now_playing = Some(tracks()[2].clone());
+    shot.app.queue = tracks();
+    shot.playing = Some(true);
+    shot.shot("31-phone-album", None);
+
+    shot.scene(PHONE);
+    shot.covers(&ids(&album_ids(&all)));
+    shot.app.view = View::NowPlaying;
+    shot.app.back = vec![View::Albums];
+    shot.app.now_playing = Some(tracks()[2].clone());
+    shot.app.queue = tracks();
+    shot.app.hearts = ["s-3".to_string()].into();
+    shot.app.shuffle = true;
+    shot.playing = Some(true);
+    shot.shot("32-phone-now-playing", None);
+
+    shot.scene(PHONE);
+    shot.covers(&ids(&album_ids(&all)));
+    shot.app.view = View::Queue;
+    shot.app.back = vec![View::NowPlaying];
+    shot.app.now_playing = Some(tracks()[2].clone());
+    shot.app.queue = tracks();
+    shot.playing = Some(true);
+    shot.shot("33-phone-queue", None);
+
+    shot.scene(PHONE);
+    shot.covers(&ids(&album_ids(&all)));
+    shot.app.search = "die".into();
+    shot.app.view = View::Search;
+    shot.photos(&artists()[..2], 2);
+    shot.app.search_hit = SearchHit { artists: artists()[..2].to_vec(), albums: all[..4].to_vec(), songs: tracks() };
+    shot.shot("34-phone-search", None);
 }
