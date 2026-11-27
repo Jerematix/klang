@@ -31,6 +31,8 @@ android_logger = "0.15"
 rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std"] }
 webpki-roots = "1"
 log = "0.4"
+# The system clipboard, for "Einfügen": egui has none on Android.
+jni = "0.21"
 # eframe's wgpu comes without graphics backends; Android draws with Vulkan, or GLES.
 wgpu = { version = "25", default-features = false, features = ["vulkan", "gles", "wgsl"] }
 # The same winit eframe runs on, for the NativeActivity handle.

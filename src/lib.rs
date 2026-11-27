@@ -1516,7 +1516,93 @@ fn login_input(ui: &mut egui::Ui, value: &mut String, secret: bool, hint: &str) 
             .min_size(egui::vec2(width, CONTROL))
             .margin(egui::Margin::symmetric(SPACE_M as i8, 9)),
     );
-    response.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter))
+    let submitted = response.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+    paste_offer(ui, &response, value);
+    submitted
+}
+
+/// Phones: egui's text fields have no paste menu there, so the field last
+/// tapped gets an "Einfügen" link under it that inserts the system clipboard.
+/// It stays after the field loses focus, because tapping it takes the focus.
+#[cfg(any(target_os = "android", target_os = "ios"))]
+fn paste_offer(ui: &mut egui::Ui, field: &egui::Response, value: &mut String) {
+    let key = egui::Id::new("klang-paste-target");
+    if field.has_focus() {
+        ui.ctx().data_mut(|d| d.insert_temp(key, field.id));
+    }
+    if ui.ctx().data(|d| d.get_temp::<egui::Id>(key)) != Some(field.id) {
+        return;
+    }
+    if quiet_link(ui, "Einfügen").clicked() {
+        if let Some(text) = system_clipboard() {
+            value.push_str(text.trim());
+        }
+        field.request_focus();
+    }
+}
+
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+fn paste_offer(_ui: &mut egui::Ui, _field: &egui::Response, _value: &mut String) {}
+
+/// The text on the system clipboard, if there is any.
+#[cfg(target_os = "ios")]
+fn system_clipboard() -> Option<String> {
+    use objc2::runtime::AnyObject;
+    use objc2::{class, msg_send};
+    unsafe {
+        let board: *mut AnyObject = msg_send![class!(UIPasteboard), generalPasteboard];
+        if board.is_null() {
+            return None;
+        }
+        let text: *mut AnyObject = msg_send![board, string];
+        if text.is_null() {
+            return None;
+        }
+        let utf8: *const std::ffi::c_char = msg_send![text, UTF8String];
+        if utf8.is_null() {
+            return None;
+        }
+        Some(std::ffi::CStr::from_ptr(utf8).to_string_lossy().into_owned())
+    }
+}
+
+/// The text on the system clipboard, if there is any (ClipboardManager over JNI).
+#[cfg(target_os = "android")]
+fn system_clipboard() -> Option<String> {
+    use jni::objects::{JObject, JString};
+    let app = ANDROID_APP.get()?;
+    let vm = unsafe { jni::JavaVM::from_raw(app.vm_as_ptr() as *mut _) }.ok()?;
+    // Permanently: a guard would detach the app's own thread when dropped.
+    let mut env = vm.attach_current_thread_permanently().ok()?;
+    let activity = unsafe { JObject::from_raw(app.activity_as_ptr() as jni::sys::jobject) };
+    let text = (|| -> jni::errors::Result<Option<String>> {
+        let service = env.new_string("clipboard")?;
+        let manager = env
+            .call_method(&activity, "getSystemService", "(Ljava/lang/String;)Ljava/lang/Object;", &[(&service).into()])?
+            .l()?;
+        let clip = env.call_method(&manager, "getPrimaryClip", "()Landroid/content/ClipData;", &[])?.l()?;
+        if clip.is_null() {
+            return Ok(None);
+        }
+        let item = env
+            .call_method(&clip, "getItemAt", "(I)Landroid/content/ClipData$Item;", &[0.into()])?
+            .l()?;
+        let chars = env
+            .call_method(&item, "coerceToText", "(Landroid/content/Context;)Ljava/lang/CharSequence;", &[(&activity).into()])?
+            .l()?;
+        if chars.is_null() {
+            return Ok(None);
+        }
+        let string = JString::from(env.call_method(&chars, "toString", "()Ljava/lang/String;", &[])?.l()?);
+        let text: String = env.get_string(&string)?.into();
+        Ok(Some(text))
+    })();
+    if env.exception_check().unwrap_or(false) {
+        let _ = env.exception_clear();
+    }
+    // The activity reference belongs to NativeActivity: never delete it.
+    std::mem::forget(activity);
+    text.ok().flatten()
 }
 
 /// Header rows (name and value, a × to remove, "+ Header hinzufügen"), for
@@ -1535,10 +1621,10 @@ fn header_editor(ui: &mut egui::Ui, headers: &mut Vec<Header>, caption: &str, of
             ui.spacing_mut().item_spacing.x = SPACE_S;
             let full = ui.available_width() - CONTROL - SPACE_S * 2.0;
             let name_width = (full * 0.4).floor();
-            ui.allocate_ui(egui::vec2(name_width, CONTROL), |ui| {
+            ui.allocate_ui_with_layout(egui::vec2(name_width, CONTROL), egui::Layout::top_down(egui::Align::Min), |ui| {
                 submit |= login_input(ui, &mut header.name, false, "X-Api-Key");
             });
-            ui.allocate_ui(egui::vec2(full - name_width, CONTROL), |ui| {
+            ui.allocate_ui_with_layout(egui::vec2(full - name_width, CONTROL), egui::Layout::top_down(egui::Align::Min), |ui| {
                 submit |= login_input(ui, &mut header.value, true, "Wert");
             });
             // The last empty row has nothing to remove.
