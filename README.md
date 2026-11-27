@@ -15,6 +15,10 @@ them. klang sends the proxy's headers itself.
 - Queue: playing from a list keeps the list; previous/next, auto-advance at
   the end of a track, click on the progress line to seek, volume and mute
 - Back/forward through the views visited
+- Hearts: heart a track in any list or in the player bar; stored on the
+  server (Subsonic `star`), so every client sees them; "Lieblingssongs" lists them
+- Shuffle: "Zufällig" next to "Alles abspielen", and a toggle in the player bar
+  that reshuffles what is left of the queue (off restores the list's order)
 - Cover art, loaded lazily and cached as GPU textures
 - Plays MP3, FLAC, Ogg/Vorbis, WAV and AAC (Symphonia via rodio)
 - **Two auth layers**, because self-hosted servers usually sit behind a proxy:

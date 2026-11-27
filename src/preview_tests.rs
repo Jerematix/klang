@@ -39,6 +39,7 @@ fn song(id: &str, title: &str, artist: &str, album_name: &str, track: u64, durat
         cover_art: "cover-al-1".into(),
         duration,
         track,
+        starred: false,
     }
 }
 
@@ -184,6 +185,9 @@ impl Shot {
             search_hit: SearchHit::default(),
             now_playing: None,
             queue: Vec::new(),
+            hearts: HashSet::new(),
+            shuffle: false,
+            queue_source: Vec::new(),
             volume: 0.7,
             muted: false,
             back: Vec::new(),
@@ -439,6 +443,9 @@ impl Shot {
         app.show_gateway = false;
         app.back.clear();
         app.forward.clear();
+        app.hearts.clear();
+        app.shuffle = false;
+        app.queue_source.clear();
         app.artist_albums.clear();
         app.loading = 0;
         app.stream_pending = false;
@@ -568,8 +575,19 @@ fn preview_tracks() {
     shot.app.songs = tracks();
     shot.app.now_playing = Some(tracks()[2].clone());
     shot.app.queue = tracks();
+    shot.app.hearts = ["s-2", "s-3", "s-6"].map(String::from).into();
+    shot.app.shuffle = true;
     shot.playing = Some(true);
     shot.shot("12-album-view", Some(egui::pos2(500.0, 430.0)));
+
+    shot.scene(FULL);
+    shot.covers(&ids(&album_ids(&library())));
+    shot.app.view = View::Favorites;
+    shot.app.back = vec![View::Albums];
+    let favorites: Vec<Song> = tracks().into_iter().step_by(2).collect();
+    shot.app.hearts = favorites.iter().map(|song| song.id.clone()).collect();
+    shot.app.songs = favorites;
+    shot.shot("12b-favorites", None);
 
     shot.scene(FULL);
     shot.pending(&["cover-p-1"]);

@@ -79,6 +79,8 @@ pub struct Song {
     pub cover_art: String,
     pub duration: u64,
     pub track: u64,
+    /// Hearted on the server (Subsonic "star"), so every client sees it.
+    pub starred: bool,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -180,7 +182,9 @@ impl Client {
 
     pub fn ping(&self) -> Result<String, String> {
         let root = self.request("ping", &[])?;
-        Ok(text(root.get("version")))
+        // Navidrome names itself in serverVersion; `version` is only the API level.
+        let server = text(root.get("serverVersion"));
+        Ok(if server.is_empty() { text(root.get("version")) } else { server })
     }
 
     pub fn artists(&self) -> Result<Vec<Artist>, String> {
@@ -256,6 +260,18 @@ impl Client {
     pub fn playlist_songs(&self, playlist_id: &str) -> Result<Vec<Song>, String> {
         let root = self.request("getPlaylist", &[("id", playlist_id.to_string())])?;
         Ok(songs_from(root.pointer("/playlist/entry")))
+    }
+
+    /// Heart (`true`) or un-heart a song on the server.
+    pub fn set_starred(&self, song_id: &str, starred: bool) -> Result<(), String> {
+        let endpoint = if starred { "star" } else { "unstar" };
+        self.request(endpoint, &[("id", song_id.to_string())]).map(|_| ())
+    }
+
+    /// Every hearted song, newest heart first as the server orders them.
+    pub fn starred_songs(&self) -> Result<Vec<Song>, String> {
+        let root = self.request("getStarred2", &[])?;
+        Ok(songs_from(root.pointer("/starred2/song")))
     }
 
     pub fn search(&self, query: &str) -> Result<SearchHit, String> {
@@ -363,6 +379,7 @@ fn songs_from(value: Option<&Value>) -> Vec<Song> {
                     cover_art: text(item.get("coverArt")),
                     duration: number(item.get("duration")),
                     track: number(item.get("track")),
+                    starred: item.get("starred").is_some(),
                 })
                 .collect()
         })
@@ -402,5 +419,37 @@ mod settings_tests {
         let mut again: Settings = serde_json::from_str(&saved).unwrap();
         again.migrate();
         assert_eq!(again.headers.len(), 1);
+    }
+}
+
+/// Against a real server, only on request:
+/// `KLANG_BASE=… KLANG_USER=… KLANG_PASSWORD=… KLANG_HEADER='X-Api-Key: …' cargo test live_server -- --ignored`
+#[cfg(test)]
+mod live_tests {
+    use super::*;
+
+    #[test]
+    #[ignore]
+    fn live_server() {
+        let env = |name: &str| std::env::var(name).unwrap_or_default();
+        let (name, value) = env("KLANG_HEADER").split_once(':').map(|(n, v)| (n.trim().to_owned(), v.trim().to_owned())).unwrap_or_default();
+        let client = Client::new(Settings {
+            base: env("KLANG_BASE"),
+            user: env("KLANG_USER"),
+            password: env("KLANG_PASSWORD"),
+            headers: vec![Header { name, value }],
+            ..Default::default()
+        })
+        .unwrap();
+        let version = client.ping().unwrap();
+        let albums = client.album_list("alphabeticalByName", 5).unwrap();
+        let (_, songs) = client.album(&albums[0].id).unwrap();
+        let song = &songs[0];
+        let before = song.starred;
+        client.set_starred(&song.id, !before).unwrap();
+        let hearted = client.starred_songs().unwrap().iter().any(|s| s.id == song.id);
+        client.set_starred(&song.id, before).unwrap();
+        assert_eq!(hearted, !before);
+        eprintln!("server {version}, {} albums seen, heart round trip ok on {:?}", albums.len(), song.title);
     }
 }

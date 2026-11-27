@@ -68,6 +68,7 @@ const ROW_HEIGHT: f32 = 40.0;
 const HEADER_ROW: f32 = 32.0;
 const INDEX_WIDTH: f32 = 44.0;
 const DURATION_WIDTH: f32 = 48.0;
+const HEART_WIDTH: f32 = 28.0;
 const SEARCH_WIDTH: f32 = 320.0;
 const PLAY_BUTTON: f32 = 40.0;
 const COVER_THUMB: f32 = 56.0;
@@ -233,6 +234,10 @@ enum Icon {
     Previous,
     Next,
     Close,
+    /// Filled heart; `HeartOutline` is the empty one.
+    Heart,
+    HeartOutline,
+    Shuffle,
     Back,
     Forward,
     Volume,
@@ -275,6 +280,41 @@ fn paint_icon(p: &egui::Painter, icon: Icon, center: egui::Pos2, size: f32, colo
         Icon::Pause => {
             for dx in [-0.17, 0.17] {
                 bar(at(dx, 0.0), 0.24, 0.7, 0.07);
+            }
+        }
+        Icon::Heart | Icon::HeartOutline => {
+            // The classic parametric heart, centered and scaled into the square.
+            let outline: Vec<egui::Pos2> = (0..48)
+                .map(|step| {
+                    let t = std::f32::consts::TAU * step as f32 / 48.0;
+                    let x = 16.0 * t.sin().powi(3);
+                    let y = 13.0 * t.cos() - 5.0 * (2.0 * t).cos() - 2.0 * (3.0 * t).cos() - (4.0 * t).cos();
+                    at(x / 38.0, -y / 38.0 - 0.03)
+                })
+                .collect();
+            if icon == Icon::Heart {
+                // A fan from the middle: the heart is star-shaped around it.
+                let mut mesh = egui::Mesh::default();
+                mesh.colored_vertex(at(0.0, 0.0), color);
+                for point in &outline {
+                    mesh.colored_vertex(*point, color);
+                }
+                let count = outline.len() as u32;
+                for index in 0..count {
+                    mesh.add_triangle(0, 1 + index, 1 + (index + 1) % count);
+                }
+                p.add(egui::Shape::mesh(mesh));
+            } else {
+                p.add(egui::Shape::closed_line(outline, egui::Stroke::new(0.085 * size, color)));
+            }
+        }
+        Icon::Shuffle => {
+            // Two crossing paths with arrowheads on the right.
+            let s = egui::Stroke::new(0.085 * size, color);
+            p.add(egui::Shape::line(vec![at(-0.4, -0.22), at(-0.15, -0.22), at(0.15, 0.22), at(0.36, 0.22)], s));
+            p.add(egui::Shape::line(vec![at(-0.4, 0.22), at(-0.15, 0.22), at(0.15, -0.22), at(0.36, -0.22)], s));
+            for dy in [-0.22, 0.22] {
+                solid(vec![at(0.44, dy), at(0.3, dy - 0.12), at(0.3, dy + 0.12)]);
             }
         }
         Icon::Close => {
@@ -556,6 +596,30 @@ fn human_error(raw: &str) -> &'static str {
     }
 }
 
+/// A random number from the clock and a counter; good enough to shuffle a queue.
+fn random() -> u64 {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static STATE: AtomicU64 = AtomicU64::new(0);
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |time| time.as_nanos() as u64);
+    let mut x = STATE.fetch_add(0x9E37_79B9_7F4A_7C15, Ordering::Relaxed) ^ nanos;
+    // splitmix64
+    x = (x ^ (x >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    x = (x ^ (x >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+    x ^ (x >> 31)
+}
+
+/// `first`, then every other song of `songs` in random order.
+fn shuffled_after(first: &Song, songs: &[Song]) -> Vec<Song> {
+    let mut rest: Vec<Song> = songs.iter().filter(|song| song.id != first.id).cloned().collect();
+    for index in (1..rest.len()).rev() {
+        let other = (random() % (index as u64 + 1)) as usize;
+        rest.swap(index, other);
+    }
+    std::iter::once(first.clone()).chain(rest).collect()
+}
+
 /// "3 Alben" or "1 Album".
 fn album_count(count: usize) -> String {
     format!("{count} {}", if count == 1 { "Album" } else { "Alben" })
@@ -797,6 +861,7 @@ enum View {
     Artists,
     Playlists,
     Search,
+    Favorites,
     ArtistAlbums { id: String, name: String },
     Album { id: String },
     Playlist { id: String, name: String },
@@ -811,6 +876,12 @@ enum Msg {
     AlbumTracks(Box<Album>, Vec<Song>),
     Playlists(Vec<Playlist>),
     PlaylistTracks(Vec<Song>),
+    /// The hearted songs, for the favourites view and to seed `hearts`.
+    Favorites(Vec<Song>),
+    /// A heart change reached the server.
+    HeartSaved,
+    /// A heart change the server refused: undo it locally.
+    HeartFailed(String, bool, String),
     Search(SearchHit),
     Cover(String, Vec<u8>),
     /// A cover could not be fetched; its tile keeps the placeholder, no error shown.
@@ -867,6 +938,14 @@ impl Ready {
     };
 }
 
+/// What a click on a track row asked for.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum RowAction {
+    None,
+    Play,
+    Heart,
+}
+
 /// What a click on a grid tile asked for.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum TileAction {
@@ -893,6 +972,7 @@ impl Columns {
 #[derive(Clone, Copy)]
 struct Cells {
     title: (f32, f32),
+    heart: (f32, f32),
     artist: Option<(f32, f32)>,
     album: Option<(f32, f32)>,
     duration: (f32, f32),
@@ -901,7 +981,8 @@ struct Cells {
 /// Lay the cells of a track row out from right to left; the title takes what is left.
 fn cells(width: f32, columns: Columns) -> Cells {
     let duration = (width - SPACE_M - DURATION_WIDTH, DURATION_WIDTH);
-    let mut end = duration.0 - SPACE_L;
+    let heart = (duration.0 - SPACE_S - HEART_WIDTH, HEART_WIDTH);
+    let mut end = heart.0 - SPACE_M;
     let mut take = |cell_width: f32| {
         end -= cell_width;
         let cell = (end, cell_width);
@@ -916,6 +997,7 @@ fn cells(width: f32, columns: Columns) -> Cells {
         .then(|| take((width * 0.22).clamp(88.0, 240.0)));
     Cells {
         title: (INDEX_WIDTH, (end - INDEX_WIDTH).max(0.0)),
+        heart,
         artist,
         album,
         duration,
@@ -1046,6 +1128,12 @@ struct App {
     search: String,
     search_hit: SearchHit,
     now_playing: Option<Song>,
+    /// Songs hearted on the server, by id.
+    hearts: HashSet<String>,
+    /// Play the queue in a shuffled order.
+    shuffle: bool,
+    /// The queue in its original order, to return to when shuffle goes off.
+    queue_source: Vec<Song>,
     /// Loudness 0..1, and whether it is muted.
     volume: f32,
     muted: bool,
@@ -1109,6 +1197,9 @@ impl App {
             search_hit: SearchHit::default(),
             now_playing: None,
             queue: Vec::new(),
+            hearts: HashSet::new(),
+            shuffle: false,
+            queue_source: Vec::new(),
             volume: 1.0,
             muted: false,
             back: Vec::new(),
@@ -1160,6 +1251,7 @@ impl App {
     }
 
     fn refresh(&mut self, ctx: &egui::Context) {
+        self.load_favorites(ctx);
         self.load_albums(ctx, "alphabeticalByName");
         self.load_artists(ctx);
         self.load_playlists(ctx);
@@ -1238,6 +1330,11 @@ impl App {
             }
             View::Playlist { id, .. } => self.load_playlist(ctx, id),
             View::ArtistAlbums { id, .. } => self.load_artist(ctx, id),
+            View::Favorites => {
+                self.songs.clear();
+                self.ready.songs = false;
+                self.load_favorites(ctx);
+            }
             _ => {}
         }
         self.view = view;
@@ -1286,6 +1383,39 @@ impl App {
         });
     }
 
+    fn load_favorites(&mut self, ctx: &egui::Context) {
+        self.spawn(ctx, |client| match client.starred_songs() {
+            Ok(songs) => Msg::Favorites(songs),
+            Err(error) => Msg::Error(error),
+        });
+    }
+
+    /// Take the server's word on which of `songs` are hearted.
+    fn learn_hearts(&mut self, songs: &[Song]) {
+        for song in songs {
+            if song.starred {
+                self.hearts.insert(song.id.clone());
+            } else {
+                self.hearts.remove(&song.id);
+            }
+        }
+    }
+
+    /// Heart or un-heart a song: shown at once, saved on the server, undone if that fails.
+    fn toggle_heart(&mut self, ctx: &egui::Context, song_id: &str) {
+        let wanted = !self.hearts.contains(song_id);
+        if wanted {
+            self.hearts.insert(song_id.to_owned());
+        } else {
+            self.hearts.remove(song_id);
+        }
+        let id = song_id.to_owned();
+        self.spawn(ctx, move |client| match client.set_starred(&id, wanted) {
+            Ok(()) => Msg::HeartSaved,
+            Err(error) => Msg::HeartFailed(id, wanted, error),
+        });
+    }
+
     fn open_artist(&mut self, ctx: &egui::Context, artist: &Artist) {
         self.navigate(
             ctx,
@@ -1321,11 +1451,68 @@ impl App {
     }
 
     /// Play `songs[index]` and keep `songs` as the queue around it.
+    /// With shuffle on, the chosen track starts and the rest follow in random order.
     fn play_from(&mut self, ctx: &egui::Context, songs: &[Song], index: usize) {
         if let Some(song) = songs.get(index).cloned() {
-            self.queue = songs.to_vec();
+            self.queue_source = songs.to_vec();
+            self.queue = if self.shuffle {
+                shuffled_after(&song, songs)
+            } else {
+                songs.to_vec()
+            };
             self.play(ctx, &song);
         }
+    }
+
+    /// "Zufällig": shuffle on, start anywhere in `songs`.
+    fn shuffle_play(&mut self, ctx: &egui::Context, songs: &[Song]) {
+        if songs.is_empty() {
+            return;
+        }
+        self.shuffle = true;
+        let start = (random() % songs.len() as u64) as usize;
+        self.play_from(ctx, songs, start);
+    }
+
+    /// Shuffle on: what is left plays in random order. Off: back to the list's order.
+    fn toggle_shuffle(&mut self) {
+        self.shuffle = !self.shuffle;
+        let Some(now) = self.now_playing.clone() else {
+            return;
+        };
+        if self.queue_source.is_empty() {
+            self.queue_source = self.queue.clone();
+        }
+        self.queue = if self.shuffle {
+            shuffled_after(&now, &self.queue_source)
+        } else {
+            self.queue_source.clone()
+        };
+    }
+
+    /// "Alles abspielen" and a round "Zufällig" next to it.
+    fn play_buttons(&mut self, ctx: &egui::Context, ui: &mut egui::Ui, songs: &[Song]) {
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = SPACE_S;
+            if accent_button(ui, Some(Icon::Play), "Alles abspielen", 168.0).clicked() {
+                self.shuffle = false;
+                self.play_from(ctx, songs, 0);
+            }
+            let (rect, response) = ui.allocate_exact_size(egui::vec2(CONTROL, CONTROL), egui::Sense::click());
+            let hovered = response.hovered();
+            ui.painter().rect(
+                rect,
+                BUTTON_RADIUS,
+                if hovered { SURFACE } else { ELEVATED.gamma_multiply(0.6) },
+                stroke(1.0, border()),
+                egui::StrokeKind::Inside,
+            );
+            paint_icon(ui.painter(), Icon::Shuffle, rect.center(), ICON, if hovered { TEXT } else { TEXT_WEAK });
+            focus_ring(ui, rect, BUTTON_RADIUS, &response);
+            if response.on_hover_text("Zufällig abspielen").clicked() {
+                self.shuffle_play(ctx, songs);
+            }
+        });
     }
 
     /// Where the current track sits in the queue.
@@ -1382,6 +1569,7 @@ impl App {
             View::Artists => "artists".to_owned(),
             View::Playlists => "playlists".to_owned(),
             View::Search => "search".to_owned(),
+            View::Favorites => "favorites".to_owned(),
             View::ArtistAlbums { id, .. } => format!("artist/{id}"),
             View::Album { id } => format!("album/{id}"),
             View::Playlist { id, .. } => format!("playlist/{id}"),
@@ -1406,6 +1594,7 @@ impl App {
                     self.ready.artist_albums = true;
                 }
                 Msg::AlbumTracks(album, songs) => {
+                    self.learn_hearts(&songs);
                     self.album = Some(*album);
                     self.songs = songs;
                     self.ready.songs = true;
@@ -1423,10 +1612,28 @@ impl App {
                     self.ready.playlists = true;
                 }
                 Msg::PlaylistTracks(songs) => {
+                    self.learn_hearts(&songs);
                     self.songs = songs;
                     self.ready.songs = true;
                 }
+                Msg::HeartSaved => {}
+                Msg::Favorites(songs) => {
+                    self.hearts = songs.iter().map(|song| song.id.clone()).collect();
+                    if matches!(self.view, View::Favorites) {
+                        self.songs = songs;
+                        self.ready.songs = true;
+                    }
+                }
+                Msg::HeartFailed(id, wanted, error) => {
+                    if wanted {
+                        self.hearts.remove(&id);
+                    } else {
+                        self.hearts.insert(id);
+                    }
+                    self.status = Some(error);
+                }
                 Msg::Search(hit) => {
+                    self.learn_hearts(&hit.songs);
                     self.search_hit = hit;
                     self.ready.search = true;
                 }
@@ -1679,6 +1886,7 @@ impl App {
                     (Icon::Albums, "Alben", View::Albums),
                     (Icon::Artists, "Künstler", View::Artists),
                     (Icon::Playlists, "Playlists", View::Playlists),
+                    (Icon::Heart, "Lieblingssongs", View::Favorites),
                 ];
                 for (icon, label, target) in entries {
                     let selected =
@@ -1905,7 +2113,29 @@ impl App {
         };
         self.ensure_cover(ctx, &song.cover_art);
         self.cover_thumb(ui, &song.cover_art, COVER_THUMB);
-        stacked_lines(ui, &song.title, &song.artist, ui.available_width());
+        let width = (ui.available_width() - CONTROL - SPACE_M).max(0.0);
+        let title_width = ui
+            .painter()
+            .layout_no_wrap(song.title.clone(), font(TEXT_BODY), TEXT)
+            .size()
+            .x
+            .max(ui.painter().layout_no_wrap(song.artist.clone(), font(TEXT_SMALL), TEXT).size().x);
+        stacked_lines(ui, &song.title, &song.artist, title_width.min(width));
+        // The heart sits right after the title, as in the track lists.
+        let hearted = self.hearts.contains(&song.id);
+        let (rect, response) = ui.allocate_exact_size(egui::vec2(CONTROL, CONTROL), egui::Sense::click());
+        let color = match (hearted, response.hovered()) {
+            (true, _) => ACCENT,
+            (false, true) => TEXT,
+            (false, false) => TEXT_WEAK,
+        };
+        paint_icon(ui.painter(), if hearted { Icon::Heart } else { Icon::HeartOutline }, rect.center(), 18.0, color);
+        if response
+            .on_hover_text(if hearted { "Herz entfernen" } else { "Herz geben" })
+            .clicked()
+        {
+            self.toggle_heart(ctx, &song.id);
+        }
     }
 
     /// Previous, play/pause and next over a progress line that seeks on click.
@@ -1968,6 +2198,29 @@ impl App {
             if enabled && response.clicked() {
                 self.skip(ctx, step);
             }
+        }
+
+        // Shuffle, left of the skip buttons; lit while it is on.
+        let center = play.center() - egui::vec2(PLAY_BUTTON / 2.0 + SPACE_L + CONTROL + SPACE_S + CONTROL / 2.0, 0.0);
+        let rect = egui::Rect::from_center_size(center, egui::vec2(CONTROL, CONTROL));
+        let response = ui.interact(rect, ui.id().with("shuffle"), egui::Sense::click());
+        if response.hovered() {
+            ui.painter().circle_filled(center, CONTROL / 2.0, hover_fill());
+        }
+        let color = match (self.shuffle, response.hovered()) {
+            (true, _) => ACCENT,
+            (false, true) => TEXT,
+            (false, false) => TEXT_WEAK,
+        };
+        paint_icon(ui.painter(), Icon::Shuffle, center, ICON, color);
+        if self.shuffle {
+            ui.painter().circle_filled(center + egui::vec2(0.0, ICON / 2.0 + 5.0), 2.0, ACCENT);
+        }
+        if response
+            .on_hover_text(if self.shuffle { "Zufallswiedergabe aus" } else { "Zufallswiedergabe an" })
+            .clicked()
+        {
+            self.toggle_shuffle();
         }
 
         // Elapsed | line | total, dimmed while nothing is loaded so the bar never jumps.
@@ -2042,6 +2295,24 @@ impl App {
                 self.playlist_grid(ctx, ui);
             }
             View::Search => self.search_view(ctx, ui),
+            View::Favorites => {
+                let count = self.ready.songs.then(|| self.songs.len().to_string());
+                view_heading(ui, "Lieblingssongs", count);
+                let songs = self.songs.clone();
+                if songs.is_empty() {
+                    list_state(
+                        ui,
+                        self.ready.songs,
+                        Icon::HeartOutline,
+                        "Lieblingssongs werden geladen…",
+                        "Noch keine Herzen: tipp bei einem Titel aufs Herz.",
+                    );
+                } else {
+                    self.play_buttons(ctx, ui, &songs);
+                    ui.add_space(SPACE_L);
+                    self.song_list(ctx, ui, &songs, Columns::BOTH);
+                }
+            }
             View::ArtistAlbums { name, .. } => {
                 let name = name.clone();
                 self.artist_view(ctx, ui, &name);
@@ -2344,9 +2615,7 @@ impl App {
         info.spacing_mut().item_spacing.y = SPACE_XS;
         // Bottom-up, so the first widget added sits at the bottom of the cover.
         if !songs.is_empty() {
-            if accent_button(&mut info, Some(Icon::Play), "Alles abspielen", 168.0).clicked() {
-                self.play_from(ctx, songs, 0);
-            }
+            self.play_buttons(ctx, &mut info, songs);
             info.add_space(SPACE_L);
         }
         // The first meta line (the artist) carries more weight than the counts.
@@ -2380,19 +2649,23 @@ impl App {
         song_header(ui, &cells);
         ui.spacing_mut().item_spacing.y = 0.0;
         for (index, song) in songs.iter().enumerate() {
-            if self.song_row(ui, song, &cells) {
-                let current = self.now_playing.as_ref().is_some_and(|now| now.id == song.id);
-                if current && self.playback.active {
-                    self.player.toggle();
-                } else {
-                    self.play_from(ctx, songs, index);
+            match self.song_row(ui, song, &cells) {
+                RowAction::Heart => self.toggle_heart(ctx, &song.id),
+                RowAction::Play => {
+                    let current = self.now_playing.as_ref().is_some_and(|now| now.id == song.id);
+                    if current && self.playback.active {
+                        self.player.toggle();
+                    } else {
+                        self.play_from(ctx, songs, index);
+                    }
                 }
+                RowAction::None => {}
             }
         }
     }
 
-    /// One track; returns `true` when it was clicked.
-    fn song_row(&self, ui: &mut egui::Ui, song: &Song, cells: &Cells) -> bool {
+    /// One track: a click plays it, a click on its heart hearts it.
+    fn song_row(&self, ui: &mut egui::Ui, song: &Song, cells: &Cells) -> RowAction {
         let (rect, response) = ui.allocate_exact_size(
             egui::vec2(ui.available_width(), ROW_HEIGHT),
             egui::Sense::click(),
@@ -2444,7 +2717,25 @@ impl App {
             TEXT_WEAK,
             egui::Align::Max,
         );
-        response.clicked()
+        // The heart: always shown when set, offered on hover otherwise.
+        let hearted = self.hearts.contains(&song.id);
+        let heart_rect = cell(cells.heart);
+        let heart = ui.interact(heart_rect, response.id.with("heart"), egui::Sense::click());
+        if hearted || hovered || heart.hovered() {
+            let (icon, color) = match (hearted, heart.hovered()) {
+                (true, _) => (Icon::Heart, ACCENT),
+                (false, true) => (Icon::HeartOutline, TEXT),
+                (false, false) => (Icon::HeartOutline, TEXT_WEAK),
+            };
+            paint_icon(ui.painter(), icon, heart_rect.center(), 16.0, color);
+        }
+        if heart.clicked() {
+            RowAction::Heart
+        } else if response.clicked() {
+            RowAction::Play
+        } else {
+            RowAction::None
+        }
     }
 
     // -- covers -------------------------------------------------------------
