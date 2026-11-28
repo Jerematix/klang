@@ -1,0 +1,26 @@
+# klang's front door. caddy/entrypoint.sh sets KLANG_SITE (DOMAIN for
+# automatic HTTPS, or ":80" for plain HTTP) and KLANG_BASIC before Caddy starts.
+{
+	admin localhost:2019
+}
+
+{$KLANG_SITE} {
+	route {
+		# The Alexa skill and the Echo's audio: they check themselves (secret
+		# path token, Amazon's signature, signed expiring URLs), since Amazon
+		# cannot send the API key. Only the `alexa` profile starts the
+		# "alexa" upstream; without it these paths answer 502.
+		@alexa path /k/* /stream/* /art/*
+		reverse_proxy @alexa alexa:8080
+
+		# Optional gate: with KLANG_API_KEY set, everything else needs
+		# "X-Api-Key: <key>" or Basic auth (user KLANG_API_USER, password the key).
+		@locked expression `"{$KLANG_API_KEY}" != "" && {http.request.header.X-Api-Key} != "{$KLANG_API_KEY}" && {http.request.header.Authorization} != "Basic {$KLANG_BASIC}"`
+		header @locked WWW-Authenticate `Basic realm="klang"`
+		respond @locked "unauthorized" 401
+
+		reverse_proxy /klang-requests* klang-server:8080
+		reverse_proxy /klang-echo/* klang-server:8080
+		reverse_proxy navidrome:4533
+	}
+}
