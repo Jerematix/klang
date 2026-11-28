@@ -749,7 +749,7 @@ const TOP_SONGS: usize = 5;
 /// How many song downloads stay in memory.
 const STREAM_CACHE: usize = 4;
 /// Seconds of a song that have to be in before it starts.
-const HEAD_START: u64 = 30;
+const HEAD_START: u64 = 8;
 
 /// Texture keys for pictures that come from a catalogue instead of the server.
 const CATALOGUE: &str = "cat:";
@@ -1761,6 +1761,17 @@ struct App {
 /// app-internal storage); elsewhere the usual config directory.
 static DATA_DIR: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
 
+/// Where a picture (cover, artist photo) is kept on disk, per server.
+fn picture_cache_path(server: &str, key: &str) -> PathBuf {
+    let base = DATA_DIR
+        .get()
+        .map(|dir| dir.join("cache"))
+        .or_else(dirs::cache_dir)
+        .unwrap_or_else(|| PathBuf::from("."));
+    let name = format!("{:x}", md5::compute(format!("{server}\n{key}")));
+    base.join("klang").join("pictures").join(&name[..2]).join(name)
+}
+
 fn settings_path() -> PathBuf {
     let base = DATA_DIR
         .get()
@@ -1781,7 +1792,7 @@ impl App {
         let settings: Settings = std::fs::read_to_string(settings_path())
             .ok()
             .and_then(|raw| serde_json::from_str(&raw).ok())
-            .unwrap_or_default();
+            .unwrap_or_else(|| Settings { downloads: true, ..Settings::default() });
         let mut settings = settings;
         settings.migrate();
         let (tx, rx) = channel();
@@ -2356,6 +2367,9 @@ impl App {
         // Every start is a new play to count, a replay of the same song too.
         self.announced = None;
         self.scrobbled = None;
+        // The old song stops the moment a new one is picked, not when the new
+        // one has loaded enough to start.
+        self.player.stop();
         self.prefetch(ctx, song);
         self.stream_pending = true;
         self.start_when_ready();
@@ -2439,7 +2453,19 @@ impl App {
         }
         self.pending_covers.insert(cover_id.to_string());
         let id = cover_id.to_string();
+        let cached = picture_cache_path(&self.settings.base, &id);
         self.spawn(ctx, move |client| {
+            // Pictures are kept on disk, so artists and covers show at once on
+            // the next start and offline. A miss is remembered for a week.
+            if let Ok(meta) = std::fs::metadata(&cached) {
+                if meta.len() > 0 {
+                    if let Ok(bytes) = std::fs::read(&cached) {
+                        return Msg::Cover(id, bytes);
+                    }
+                } else if meta.modified().ok().and_then(|at| at.elapsed().ok()).is_some_and(|age| age.as_secs() < 7 * 24 * 3600) {
+                    return Msg::CoverFailed(id);
+                }
+            }
             // "cat:" and "artist:" keys are pictures from outside the server.
             let fetched = if let Some(url) = id.strip_prefix(URL_PICTURE) {
                 client.picture(url)
@@ -2452,9 +2478,24 @@ impl App {
             } else {
                 client.cover(&id, 400)
             };
+            let _ = std::fs::create_dir_all(cached.parent().unwrap_or(std::path::Path::new(".")));
             match fetched {
-                Ok(bytes) => Msg::Cover(id, bytes),
-                Err(_) => Msg::CoverFailed(id),
+                Ok(bytes) => {
+                    let partial = cached.with_extension("partial");
+                    if std::fs::write(&partial, &bytes).is_ok() {
+                        let _ = std::fs::rename(&partial, &cached);
+                    }
+                    Msg::Cover(id, bytes)
+                }
+                Err(error) => {
+                    // Only "there is none" is worth remembering, not a dropped connection.
+                    let lower = error.to_lowercase();
+                    let network = ["connect", "timed out", "sending request", "http 5", "dns", "decoding"].iter().any(|hint| lower.contains(hint));
+                    if !network {
+                        let _ = std::fs::write(&cached, b"");
+                    }
+                    Msg::CoverFailed(id)
+                }
             }
         });
     }
@@ -4252,7 +4293,11 @@ impl App {
             loading_state(ui, "Es wird gesucht…");
             return;
         }
-        if hit.artists.is_empty() && hit.albums.is_empty() && hit.songs.is_empty() {
+        // Nothing in the library is exactly when the catalogue matters: only an
+        // empty catalogue too (or none asked) makes it "Nichts gefunden".
+        let catalogue_has = self.settings.downloads
+            && self.catalogue.as_ref().is_some_and(|c| !c.artists.is_empty() || !c.tracks.is_empty());
+        if nothing && !catalogue_has {
             empty_state(
                 ui,
                 Icon::Search,

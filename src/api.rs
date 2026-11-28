@@ -33,8 +33,14 @@ pub struct Settings {
     /// Headers for Music Assistant's gate; when none are set, the server's go along.
     pub speakers_headers: Vec<Header>,
     /// Offer what the library lacks from the catalogue, fetched to the server
-    /// (Lidarr for the album, the importer for the song right away).
+    /// (Lidarr for the album, the importer for the song right away). On unless
+    /// switched off; the old key `downloads` defaulted to off, so it is renamed.
+    #[serde(rename = "server_downloads", default = "on")]
     pub downloads: bool,
+}
+
+fn on() -> bool {
+    true
 }
 
 /// One header sent to the gate on every request.

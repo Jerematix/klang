@@ -13,6 +13,8 @@ use std::time::Duration;
 
 pub enum Command {
     Play(Track),
+    /// Silence now: a new song was picked and is still loading.
+    Stop,
     Toggle,
     /// Jump to this many seconds into the track.
     Seek(u64),
@@ -185,6 +187,13 @@ impl Player {
                             Err(error) => eprintln!("decode failed: {error}"),
                         }
                     }
+                    Command::Stop => {
+                        sink.stop();
+                        let mut state = shared.lock().unwrap();
+                        state.active = false;
+                        state.paused = false;
+                        state.elapsed = 0;
+                    }
                     Command::Toggle => {
                         let mut state = shared.lock().unwrap();
                         if sink.is_paused() {
@@ -213,6 +222,10 @@ impl Player {
 
     pub fn play(&self, download: Arc<Download>) {
         let _ = self.tx.send(Command::Play(Track::new(download)));
+    }
+
+    pub fn stop(&self) {
+        let _ = self.tx.send(Command::Stop);
     }
 
     pub fn toggle(&self) {
