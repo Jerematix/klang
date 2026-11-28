@@ -1814,6 +1814,12 @@ struct App {
     offline: Arc<offline::Offline>,
     /// The ids last handed to the player as "what comes next".
     upcoming_sent: String,
+    /// Where and when the finger went down, for swipes.
+    swipe: Option<(egui::Pos2, f64)>,
+    swipe_last: Option<egui::Pos2>,
+    /// The mini player and the big cover, as drawn last frame: they take swipes.
+    mini_rect: Option<egui::Rect>,
+    cover_rect: Option<egui::Rect>,
     view: View,
     artists: Vec<Artist>,
     albums: Vec<Album>,
@@ -1959,6 +1965,10 @@ impl App {
                 offline
             },
             upcoming_sent: String::new(),
+            swipe: None,
+            swipe_last: None,
+            mini_rect: None,
+            cover_rect: None,
             settings,
             client: None,
             view: View::Albums,
@@ -2777,6 +2787,76 @@ impl App {
         }
     }
 
+    /// Swipes on a phone, as in any iOS app: from the left edge to the right
+    /// goes back (an arrow follows the finger); on the mini player left/right
+    /// change the song and up opens the player; on the big player down
+    /// closes it and left/right on the cover change the song.
+    fn gestures(&mut self, ctx: &egui::Context) {
+        if !is_phone(ctx) {
+            self.swipe = None;
+            return;
+        }
+        let (pressed, released, position, origin, time) = ctx.input(|i| {
+            (i.pointer.any_pressed(), i.pointer.any_released(), i.pointer.latest_pos(), i.pointer.press_origin(), i.time)
+        });
+        if pressed {
+            self.swipe = origin.map(|at| (at, time));
+            self.swipe_last = origin;
+        }
+        // When a finger lifts, iOS reports no position any more: keep the last.
+        if position.is_some() {
+            self.swipe_last = position;
+        }
+        let (Some((start, began)), Some(now)) = (self.swipe, self.swipe_last) else {
+            return;
+        };
+        let delta = now - start;
+        let from_edge = start.x < 28.0 && !self.back.is_empty();
+        // The arrow at the left edge, growing with the swipe.
+        if from_edge && !released && delta.x > 8.0 {
+            let progress = (delta.x / 90.0).clamp(0.0, 1.0);
+            let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::new("swipe-back")));
+            let center = egui::pos2(-22.0 + 50.0 * progress, start.y);
+            painter.circle_filled(center, 20.0, ELEVATED.gamma_multiply(0.6 + 0.4 * progress));
+            let color = if progress >= 1.0 { ACCENT } else { TEXT_WEAK };
+            paint_icon(&painter, Icon::Back, center, 18.0, color);
+            ctx.request_repaint();
+        }
+        if !released {
+            return;
+        }
+        self.swipe = None;
+        // A swipe is quick and mostly in one direction.
+        if time - began > 1.0 {
+            return;
+        }
+        let sideways = delta.x.abs() > 2.0 * delta.y.abs();
+        let upright = delta.y.abs() > 2.0 * delta.x.abs();
+        if from_edge && sideways && delta.x > 70.0 {
+            self.travel(ctx, -1);
+            return;
+        }
+        let on_mini = !matches!(self.view, View::NowPlaying) && self.now_playing.is_some() && self.mini_rect.is_some_and(|r| r.contains(start));
+        let on_cover = matches!(self.view, View::NowPlaying) && self.cover_rect.is_some_and(|r| r.contains(start));
+        if (on_mini || on_cover) && sideways && delta.x.abs() > 50.0 {
+            if delta.x < 0.0 {
+                self.skip(ctx, 1);
+            } else if self.playback.elapsed > 3 {
+                self.player.seek(0);
+            } else {
+                self.skip(ctx, -1);
+            }
+            return;
+        }
+        if on_mini && upright && delta.y < -40.0 {
+            self.navigate(ctx, View::NowPlaying);
+            return;
+        }
+        if matches!(self.view, View::NowPlaying) && upright && delta.y > 100.0 {
+            self.travel(ctx, -1);
+        }
+    }
+
     /// Keep the player's list of what comes next in step with the queue, and
     /// catch up when the player moved on by itself (in the background).
     fn sync_player(&mut self) {
@@ -3319,6 +3399,7 @@ impl App {
         let done = (self.playback.elapsed as f32 / song.duration.max(1) as f32).clamp(0.0, 1.0);
         let line = egui::Rect::from_min_size(rect.left_top(), egui::vec2(rect.width() * done, 2.0));
         ui.painter().rect_filled(line, 0.0, ACCENT);
+        self.mini_rect = Some(rect);
         let open = ui.interact(rect, ui.id().with("mini-open"), egui::Sense::click());
         self.ensure_cover(ctx, &song.cover_art);
         let thumb = egui::Rect::from_min_size(rect.left_top() + egui::vec2(SPACE_M, 8.0), egui::vec2(44.0, 44.0));
@@ -3403,6 +3484,7 @@ impl App {
                 .as_shape(cover, RADIUS_L),
         );
         self.paint_cover(ui, &song.cover_art, cover, RADIUS_L);
+        self.cover_rect = Some(cover);
         ui.add_space(SPACE_XL);
         // Title and artist on the left, the heart on the right.
         let (line, _) = ui.allocate_exact_size(egui::vec2(width, 56.0), egui::Sense::hover());
@@ -5542,6 +5624,7 @@ impl eframe::App for App {
                 }
             }
         }
+        self.gestures(ctx);
         // The player moves through the queue itself (also in the background);
         // it only needs to know what comes next.
         self.sync_player();
