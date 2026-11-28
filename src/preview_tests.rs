@@ -220,6 +220,7 @@ impl Shot {
             reconnect_tries: 0,
             trying_new_login: false,
             client: Some(Arc::new(Client::new(Settings::default()).unwrap())),
+            offline: crate::offline::Offline::open(std::env::temp_dir().join(format!("klang-offline-test-{}", std::process::id()))),
             view: View::Albums,
             artists: Vec::new(),
             albums: Vec::new(),
@@ -238,6 +239,10 @@ impl Shot {
             wishes: HashMap::new(),
             wishes_checked: 0.0,
             refresh_search_at: None,
+            catalogue_artist: None,
+            catalogue_album: None,
+            catalogue_library: HashMap::new(),
+            play_on_arrival: None,
             sheet: None,
             settings_open: false,
             focus_search: false,
@@ -798,6 +803,8 @@ fn preview_search_and_status() {
     let stolen = Song { title: "Stolen Dance".into(), artist: "Milky Chance".into(), album: "Sadnecessary".into(), ..tracks()[0].clone() };
     shot.app.search_hit = SearchHit { artists: vec![], albums: vec![], songs: vec![stolen] };
     let track = |title: &str, album: &str, seconds: u64| api::CatalogueTrack {
+        id: 0,
+        album_id: 0,
         artist: "Milky Chance".into(),
         title: title.into(),
         album: album.into(),
@@ -805,7 +812,7 @@ fn preview_search_and_status() {
         duration: seconds,
     };
     shot.app.catalogue = Some(api::CatalogueHit {
-        artists: vec![api::CatalogueArtist { name: "Milky Chance".into(), picture: "https://pictures.example/mc".into(), fans: 812_000 }],
+        artists: vec![api::CatalogueArtist { id: 1, name: "Milky Chance".into(), picture: "https://pictures.example/mc".into(), fans: 812_000 }],
         tracks: vec![
             track("Stolen Dance", "Sadnecessary", 313),
             track("Flashed Junk Mind", "Sadnecessary", 236),

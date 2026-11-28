@@ -90,7 +90,8 @@ pub struct Album {
     pub song_count: usize,
 }
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Song {
     pub id: String,
     pub title: String,
@@ -111,6 +112,9 @@ pub struct Song {
 /// A track from the streaming catalogue, maybe not in the library yet.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct CatalogueTrack {
+    /// Deezer's ids, to open the album page.
+    pub id: u64,
+    pub album_id: u64,
     pub artist: String,
     pub title: String,
     pub album: String,
@@ -121,9 +125,55 @@ pub struct CatalogueTrack {
 /// An artist from the streaming catalogue.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct CatalogueArtist {
+    /// Deezer's id, to open the artist page.
+    pub id: u64,
     pub name: String,
     pub picture: String,
     pub fans: u64,
+}
+
+/// An album from the streaming catalogue.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct CatalogueAlbum {
+    pub id: u64,
+    pub title: String,
+    pub artist: String,
+    pub cover: String,
+    /// "2019", or empty.
+    pub year: String,
+    /// "album", "single", "ep", "compile".
+    pub kind: String,
+}
+
+/// An artist page from the catalogue: best-known songs and every release.
+#[derive(Clone, Debug, Default)]
+pub struct CatalogueArtistPage {
+    pub id: u64,
+    pub name: String,
+    pub picture: String,
+    pub fans: u64,
+    pub top: Vec<CatalogueTrack>,
+    pub albums: Vec<CatalogueAlbum>,
+}
+
+/// An album page from the catalogue with all its tracks.
+#[derive(Clone, Debug, Default)]
+pub struct CatalogueAlbumPage {
+    pub album: CatalogueAlbum,
+    pub artist_id: u64,
+    pub tracks: Vec<CatalogueTrack>,
+}
+
+fn catalogue_track(hit: &Value) -> CatalogueTrack {
+    CatalogueTrack {
+        id: number(hit.get("id")),
+        album_id: number(hit.pointer("/album/id")),
+        artist: text(hit.pointer("/artist/name")),
+        title: text(hit.get("title")),
+        album: text(hit.pointer("/album/title")),
+        cover: text(hit.pointer("/album/cover_medium")),
+        duration: number(hit.get("duration")),
+    }
 }
 
 #[derive(Clone, Debug, Default)]
@@ -485,6 +535,26 @@ impl Client {
         )
     }
 
+    /// The song's original file, written to `path` (through a ".partial" file,
+    /// so a broken-off download never looks finished).
+    pub fn download_file(&self, song_id: &str, path: &std::path::Path) -> Result<u64, String> {
+        let url = self.url("download", &[("id", song_id.to_string())]);
+        let mut response = self
+            .gate(self.http.get(url))
+            .timeout(std::time::Duration::from_secs(600))
+            .send()
+            .map_err(|error| format!("download: {error}"))?;
+        if !response.status().is_success() {
+            return Err(format!("download: HTTP {}", response.status()));
+        }
+        let partial = path.with_extension("partial");
+        let mut file = std::fs::File::create(&partial).map_err(|error| error.to_string())?;
+        let written = std::io::copy(&mut response, &mut file).map_err(|error| format!("download: {error}"))?;
+        drop(file);
+        std::fs::rename(&partial, path).map_err(|error| error.to_string())?;
+        Ok(written)
+    }
+
     /// Download a song into `into` chunk by chunk, so it can play while the
     /// rest is still on its way.
     pub fn stream_into(&self, song_id: &str, into: &crate::player::Download) {
@@ -598,6 +668,7 @@ impl Client {
             .into_iter()
             .flatten()
             .map(|hit| CatalogueArtist {
+                id: number(hit.get("id")),
                 name: text(hit.get("name")),
                 picture: text(hit.get("picture_medium")),
                 fans: number(hit.get("nb_fan")),
@@ -610,16 +681,127 @@ impl Client {
             .and_then(|d| d.as_array())
             .into_iter()
             .flatten()
-            .map(|hit| CatalogueTrack {
-                artist: text(hit.pointer("/artist/name")),
-                title: text(hit.get("title")),
-                album: text(hit.pointer("/album/title")),
-                cover: text(hit.pointer("/album/cover_medium")),
-                duration: number(hit.get("duration")),
-            })
+            .map(catalogue_track)
             .filter(|track| !track.title.is_empty())
             .collect();
         Ok(CatalogueHit { artists, tracks })
+    }
+
+    fn deezer(&self, path: &str) -> Result<Value, String> {
+        let value: Value = serde_json::from_slice(&self.external(&format!("https://api.deezer.com/{path}"))?)
+            .map_err(|error| error.to_string())?;
+        if let Some(error) = value.get("error") {
+            return Err(format!("Katalog: {}", text(error.get("message"))));
+        }
+        Ok(value)
+    }
+
+    /// An artist's page from the catalogue: top songs and releases, newest first.
+    pub fn catalogue_artist(&self, id: u64) -> Result<CatalogueArtistPage, String> {
+        let artist = self.deezer(&format!("artist/{id}"))?;
+        let top = self.deezer(&format!("artist/{id}/top?limit=10"))?;
+        let albums = self.deezer(&format!("artist/{id}/albums?limit=200"))?;
+        let name = text(artist.get("name"));
+        let mut albums: Vec<CatalogueAlbum> = albums
+            .get("data")
+            .and_then(|d| d.as_array())
+            .into_iter()
+            .flatten()
+            .map(|hit| CatalogueAlbum {
+                id: number(hit.get("id")),
+                title: text(hit.get("title")),
+                artist: name.clone(),
+                cover: text(hit.get("cover_medium")),
+                year: text(hit.get("release_date")).chars().take(4).collect(),
+                kind: text(hit.get("record_type")),
+            })
+            .collect();
+        // Albums first, then EPs and singles; newest first within each.
+        let rank = |kind: &str| match kind {
+            "album" => 0,
+            "ep" => 1,
+            "single" => 2,
+            _ => 3,
+        };
+        albums.sort_by(|a, b| rank(&a.kind).cmp(&rank(&b.kind)).then(b.year.cmp(&a.year)));
+        // The same release in several editions: keep the first of each title.
+        let mut seen = std::collections::HashSet::new();
+        // "Rubber Soul", "Rubber Soul (Remastered 2009)", "Rubber Soul (2026 Mix)".
+        albums.retain(|album| seen.insert(release_key(&album.title)));
+        Ok(CatalogueArtistPage {
+            id,
+            picture: text(artist.get("picture_medium")),
+            fans: number(artist.get("nb_fan")),
+            top: top.get("data").and_then(|d| d.as_array()).into_iter().flatten().map(catalogue_track).collect(),
+            albums,
+            name,
+        })
+    }
+
+    /// The catalogue page of an artist known by name (the library's own
+    /// artist page uses it for what is not here yet); None when not found.
+    pub fn catalogue_artist_by_name(&self, name: &str) -> Result<Option<CatalogueArtistPage>, String> {
+        let found = self.deezer(&format!("search/artist?limit=5&q={}", urlencode(name)))?;
+        let want = loose(name);
+        let id = found
+            .get("data")
+            .and_then(|d| d.as_array())
+            .into_iter()
+            .flatten()
+            .find(|hit| loose(&text(hit.get("name"))) == want)
+            .map(|hit| number(hit.get("id")));
+        match id {
+            Some(id) => self.catalogue_artist(id).map(Some),
+            None => Ok(None),
+        }
+    }
+
+    /// An album's page from the catalogue with all its tracks.
+    pub fn catalogue_album(&self, id: u64) -> Result<CatalogueAlbumPage, String> {
+        let album = self.deezer(&format!("album/{id}"))?;
+        let info = CatalogueAlbum {
+            id,
+            title: text(album.get("title")),
+            artist: text(album.pointer("/artist/name")),
+            cover: text(album.get("cover_medium")),
+            year: text(album.get("release_date")).chars().take(4).collect(),
+            kind: text(album.get("record_type")),
+        };
+        let tracks = album
+            .pointer("/tracks/data")
+            .and_then(|d| d.as_array())
+            .into_iter()
+            .flatten()
+            .map(|hit| CatalogueTrack {
+                album_id: id,
+                album: info.title.clone(),
+                cover: info.cover.clone(),
+                ..catalogue_track(hit)
+            })
+            .collect();
+        Ok(CatalogueAlbumPage { artist_id: number(album.pointer("/artist/id")), album: info, tracks })
+    }
+
+    /// Every song of an artist in the library (search3 by name, filtered to
+    /// that artist), to tell what of the catalogue is already here.
+    pub fn library_songs_of(&self, artist: &str) -> Result<Vec<Song>, String> {
+        let root = self.request(
+            "search3",
+            &[
+                ("query", artist.to_string()),
+                ("artistCount", "0".into()),
+                ("albumCount", "0".into()),
+                ("songCount", "500".into()),
+            ],
+        )?;
+        let want = loose(artist);
+        Ok(songs_from(root.pointer("/searchResult3/song"))
+            .into_iter()
+            .filter(|song| {
+                let have = loose(&song.artist);
+                have.contains(&want) || want.contains(&have)
+            })
+            .collect())
     }
 
     /// Ask the server to fetch a track (`title` set) or every album of an artist.
@@ -808,6 +990,22 @@ fn songs_from(value: Option<&Value>) -> Vec<Song> {
 
 /// A release name without what catalogues spell differently: "(Deluxe
 /// Edition)", "[Radio Edit]", " / KATER101", a trailing "EP" or "- Single".
+/// Whether two release names mean the same release ("Abbey Road" and
+/// "Abbey Road (Remastered 2009)").
+pub fn same_release(a: &str, b: &str) -> bool {
+    let (a, b) = (release_key(a), release_key(b));
+    !a.is_empty() && a == b
+}
+
+/// A release name without edition notes in brackets or after a dash.
+fn release_key(title: &str) -> String {
+    let cut = title.find(['(', '[']).unwrap_or(title.len());
+    let head = &title[..cut];
+    let head = head.split(" - ").next().unwrap_or(head);
+    let key = loose(&bare_title(head));
+    if key.is_empty() { loose(title) } else { key }
+}
+
 fn bare_title(title: &str) -> String {
     let mut out = String::new();
     let mut depth = 0;

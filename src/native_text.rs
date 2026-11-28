@@ -232,6 +232,8 @@ fn start(field: &mut Field, id: egui::Id, value: &str, kind: Kind, font_size: f6
         let _: () = msg_send![view, setSecureTextEntry: Bool::new(kind == Kind::Password)];
         let _: () = msg_send![view, setKeyboardType: keyboard];
         let _: () = msg_send![view, setReturnKeyType: returns];
+        // The ⓧ that empties the field, while typing (UITextFieldViewModeWhileEditing).
+        let _: () = msg_send![view, setClearButtonMode: if kind == Kind::Search { 1isize } else { 0isize }];
         // Autocapitalization none; autocorrection and spell checking: 1 = off, 0 = default.
         let _: () = msg_send![view, setAutocapitalizationType: if kind == Kind::Search { 2isize } else { 0isize }];
         let _: () = msg_send![view, setAutocorrectionType: if correct { 0isize } else { 1isize }];
