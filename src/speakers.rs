@@ -58,6 +58,19 @@ impl Echos {
         self.client.gate_json(self.client.post(&self.url("play")).json(&body)).map(|_| ())
     }
 
+    /// What `speaker` plays now: song id, milliseconds in, playing; None when idle.
+    pub fn status(&self, speaker: &Speaker) -> Result<Option<(String, u64, bool)>, String> {
+        let url = format!("{}?device={}", self.url("status"), speaker.id);
+        let value = self.client.gate_json(self.client.get(&url))?;
+        let id = string(&value, "song_id");
+        if id.is_empty() {
+            return Ok(None);
+        }
+        let position = value.get("position_ms").and_then(Value::as_u64).unwrap_or(0);
+        let playing = value.get("playing").and_then(Value::as_bool).unwrap_or(false);
+        Ok(Some((id, position, playing)))
+    }
+
     pub fn control(&self, speaker: &Speaker, control: Control) -> Result<(), String> {
         let (action, volume) = match control {
             Control::Pause => ("pause", None),

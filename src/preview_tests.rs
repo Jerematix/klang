@@ -257,6 +257,8 @@ impl Shot {
             speakers: None,
             casting: None,
             echo_paused: false,
+            echo_now: None,
+            echo_poll_at: 0.0,
             notice: None,
             notice_at: None,
             typed_at: None,

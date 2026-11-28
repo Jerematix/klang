@@ -1383,6 +1383,8 @@ enum Msg {
     Speakers(Result<Vec<Speaker>, String>),
     /// The queue went to this speaker, or did not.
     Cast(Result<Speaker, String>),
+    /// What the speaker plays now: song id, milliseconds in, playing.
+    EchoStatus(Option<(String, u64, bool)>),
     AlbumTracks(Box<Album>, Vec<Song>),
     Playlists(Vec<Playlist>),
     PlaylistTracks(Vec<Song>),
@@ -1883,6 +1885,9 @@ struct App {
     casting: Option<Speaker>,
     /// The Echo was paused from here (the play button shows Play then).
     echo_paused: bool,
+    /// The speaker's last report (song id, ms in) and when it came; when to ask next.
+    echo_now: Option<(String, u64, f64)>,
+    echo_poll_at: f64,
     /// A short confirmation in the top bar, e.g. "Als Nächstes: …", and when it appeared.
     notice: Option<String>,
     notice_at: Option<f64>,
@@ -2026,6 +2031,8 @@ impl App {
             speakers: None,
             casting: None,
             echo_paused: false,
+            echo_now: None,
+            echo_poll_at: 0.0,
             notice: None,
             notice_at: None,
             typed_at: None,
@@ -3256,8 +3263,22 @@ impl App {
                     self.notice = Some(format!("Spielt gleich auf {}", speaker.name));
                     self.casting = Some(speaker);
                     self.echo_paused = false;
+                    self.echo_now = None;
+                    self.echo_poll_at = 0.0;
                 }
                 Msg::Cast(Err(error)) => self.status = Some(error),
+                Msg::EchoStatus(report) => {
+                    if let (Some((id, position, playing)), Some(_)) = (report, &self.casting) {
+                        let now = ctx.input(|i| i.time);
+                        if self.now_playing.as_ref().is_none_or(|song| song.id != id) {
+                            if let Some(song) = self.queue.iter().find(|song| song.id == id).cloned() {
+                                self.now_playing = Some(song);
+                            }
+                        }
+                        self.echo_paused = !playing;
+                        self.echo_now = Some((id, position, now));
+                    }
+                }
                 Msg::ArtistTop(name, songs) => {
                     // Only for the artist still on screen.
                     if matches!(&self.view, View::ArtistAlbums { name: shown, .. } if *shown == name) {
@@ -4235,6 +4256,37 @@ impl App {
         });
     }
 
+    /// While an Echo plays: ask it every few seconds what it plays, and show
+    /// its song and position as if it played here.
+    fn follow_speaker(&mut self, ctx: &egui::Context) {
+        let now = ctx.input(|i| i.time);
+        if now >= self.echo_poll_at {
+            self.echo_poll_at = now + 3.0;
+            if let (Some(client), Some(speaker)) = (self.client.clone(), self.casting.clone()) {
+                let tx = self.tx.clone();
+                let ctx = ctx.clone();
+                std::thread::spawn(move || {
+                    let report = Echos::new(client).status(&speaker).ok().flatten();
+                    let _ = tx.send(Msg::EchoStatus(report));
+                    ctx.request_repaint();
+                });
+            }
+        }
+        if let Some((id, position, at)) = &self.echo_now {
+            if self.now_playing.as_ref().is_some_and(|song| song.id == *id) {
+                let ms = if self.echo_paused { *position } else { position + ((now - at).max(0.0) * 1000.0) as u64 };
+                self.playback = Playback {
+                    loading: false,
+                    active: true,
+                    playing: !self.echo_paused,
+                    elapsed: ms / 1000,
+                    position_ms: ms,
+                };
+            }
+        }
+        ctx.request_repaint_after(std::time::Duration::from_millis(500));
+    }
+
     /// Tell the speaker music plays on now; quietly, errors go to the status line.
     fn speaker_control(&mut self, control: Control) {
         let (Some(client), Some(speaker)) = (self.client.clone(), self.casting.clone()) else { return };
@@ -4412,6 +4464,13 @@ impl App {
         focus_ring(ui, play, PILL, &response);
         if loaded && response.clicked() && self.casting.is_some() {
             self.echo_paused = !self.echo_paused;
+            let now = ctx.input(|i| i.time);
+            if let Some((_, position, at)) = &mut self.echo_now {
+                if self.echo_paused {
+                    *position += ((now - *at) * 1000.0) as u64;
+                }
+                *at = now;
+            }
             self.speaker_control(if self.echo_paused { Control::Pause } else { Control::Resume });
         } else if loaded && response.clicked() {
             if self.playback.active {
@@ -5793,6 +5852,9 @@ impl eframe::App for App {
             ctx.request_repaint_after(std::time::Duration::from_millis(100));
         }
         self.playback = Playback::of(&self.player, self.stream_pending);
+        if self.casting.is_some() {
+            self.follow_speaker(ctx);
+        }
         // Plays count on the server: "now playing" when a song starts, a play
         // once half of it (or four minutes) was heard, as Last.fm counts.
         if self.playback.playing {
