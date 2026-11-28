@@ -41,6 +41,7 @@ them. klang sends the proxy's headers itself.
   (`X-Api-Key`, a Cloudflare Access pair, …) and/or HTTP Basic for the proxy
 - Phone layout below 600 pt width: tabs, a mini player, a full-screen player,
   swipes
+- TV layout on Android TV and Fire TV, for the remote alone (see below)
 - With the optional server extensions (see below): fetch missing music to
   your server from the catalogue, a play history shared between devices, and
   playing on Alexa speakers
@@ -93,10 +94,46 @@ export ANDROID_HOME=~/Library/Android/sdk
 export ANDROID_NDK_ROOT=$(ls -d ~/Library/Android/sdk/ndk/* | tail -1)
 export CARGO_APK_RELEASE_KEYSTORE=~/.android/klang-release.keystore
 export CARGO_APK_RELEASE_KEYSTORE_PASSWORD=…
-cargo apk build --release --lib  # -> target/release/apk/klang.apk
+./scripts/make-apk.sh            # -> target/release/apk/klang.apk
 ```
 
-Keep the keystore: an update installs over the old app only with the same key.
+`make-apk.sh` runs `cargo apk build --release --lib` and packs the APK once
+more with the TV banner (`android:banner`), a field cargo-apk does not have.
+Plain `cargo apk build --release --lib` works too; the TV launcher then shows
+no tile for klang. Keep the keystore: an update installs over the old app only
+with the same key.
+
+### Android TV and Fire TV
+
+The same APK runs on phones and TVs. On a TV (the system reports the
+television UI mode or the leanback feature) klang switches to a layout for the
+sofa: large type inside a 5 % safe margin, a rail on the left (albums, artists,
+playlists, favorites, search, now playing, settings) and a full-screen player
+with the lyrics. Everything works with the remote: the D-pad moves the focus
+to the nearest control, Select presses it, Back goes back (and on the start
+screen to the TV's home, the music plays on), play/pause, next, previous,
+rewind and fast-forward control playback. `KLANG_TV=1 cargo run` shows the TV
+layout on the desktop (arrows, Enter, Escape for Back, which closes the
+window on the start screen).
+
+Text fields (login, search) open klang's own on-screen keyboard on Select: the
+system keyboard does not show for a NativeActivity on Android TV, it gets no
+text field to type into. From a computer, typing into the focused field also
+works: `adb shell input text 'https://music.example.org'`.
+
+Install on a Fire TV: Settings → My Fire TV → Developer options → ADB
+debugging on (tap "About → Fire TV Stick" seven times to see the developer
+options), and note the IP address under About → Network. Then:
+
+```bash
+adb connect 192.168.0.42:5555          # the Fire TV's address; confirm on the TV
+adb install -r target/release/apk/klang.apk
+```
+
+Without a computer: put the APK on a web server you control, install the
+Downloader app from the Amazon Appstore, allow it under Developer options →
+Install unknown apps, and open the APK's URL in Downloader. klang then appears
+under Apps.
 
 **Forks:** the bundle id / Android package `cloud.laudinger.klang` (in
 `Cargo.toml`, `ios/project.yml`, `scripts/`) belongs to the original app.
