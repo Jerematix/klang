@@ -154,6 +154,12 @@ pub enum Key {
     NothingPlaying,
     TapToPlay,
     NowPlaying,
+    /// The TV's player when nothing plays.
+    SelectToPlay,
+    /// Under the TV's login title: how to type with the remote.
+    TvTypeHint,
+    /// The on-screen keyboard's key that closes it.
+    Done,
     UpNext,
     Clear,
     QueueEmpty,
@@ -294,6 +300,9 @@ fn german(key: Key) -> &'static str {
         NothingPlaying => "Nichts läuft",
         TapToPlay => "Tipp auf einen Titel, um ihn zu spielen.",
         NowPlaying => "Läuft gerade",
+        SelectToPlay => "Wähle ein Album oder einen Titel und drücke OK.",
+        TvTypeHint => "Feld wählen und OK drücken: Die Bildschirmtastatur öffnet sich.",
+        Done => "Fertig",
         UpNext => "Als Nächstes",
         Clear => "Leeren",
         QueueEmpty => "Nichts in der Warteschlange",
@@ -427,6 +436,9 @@ fn english(key: Key) -> &'static str {
         NothingPlaying => "Nothing playing",
         TapToPlay => "Tap a track to play it.",
         NowPlaying => "Now playing",
+        SelectToPlay => "Pick an album or a track and press Select.",
+        TvTypeHint => "Pick a field and press Select to type with the on-screen keyboard.",
+        Done => "Done",
         UpNext => "Up next",
         Clear => "Clear",
         QueueEmpty => "Nothing in the queue",

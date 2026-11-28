@@ -16,6 +16,7 @@ mod offline;
 mod native_text;
 mod player;
 mod speakers;
+mod tv;
 
 #[cfg(test)]
 mod preview_tests;
@@ -1716,6 +1717,7 @@ fn login_input(ui: &mut egui::Ui, value: &mut String, secret: bool, hint: &str) 
     }
     #[cfg(not(target_os = "ios"))]
     {
+        tv::take_typed(ui, id, value, secret);
         let submitted = response.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
         paste_offer(ui, &response, value);
         submitted
@@ -1727,6 +1729,11 @@ fn login_input(ui: &mut egui::Ui, value: &mut String, secret: bool, hint: &str) 
 /// It stays after the field loses focus, because tapping it takes the focus.
 #[cfg(target_os = "android")]
 fn paste_offer(ui: &mut egui::Ui, field: &egui::Response, value: &mut String) {
+    // A TV has no clipboard to speak of, and a link that comes and goes with
+    // the focus would shift the form under the D-pad.
+    if tv::ON.load(std::sync::atomic::Ordering::Relaxed) {
+        return;
+    }
     let key = egui::Id::new("klang-paste-target");
     if field.has_focus() {
         ui.ctx().data_mut(|d| d.insert_temp(key, field.id));
@@ -1745,19 +1752,35 @@ fn paste_offer(ui: &mut egui::Ui, field: &egui::Response, value: &mut String) {
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 fn paste_offer(_ui: &mut egui::Ui, _field: &egui::Response, _value: &mut String) {}
 
-/// The text on the system clipboard, if there is any (ClipboardManager over JNI).
+/// Run `work` with the JNI environment and the activity (NativeActivity's),
+/// e.g. to ask a system service; a Java exception comes back as `None`.
 #[cfg(target_os = "android")]
-fn system_clipboard() -> Option<String> {
-    use jni::objects::{JObject, JString};
+fn with_activity<T>(
+    work: impl FnOnce(&mut jni::JNIEnv, &jni::objects::JObject) -> jni::errors::Result<T>,
+) -> Option<T> {
+    use jni::objects::JObject;
     let app = ANDROID_APP.get()?;
     let vm = unsafe { jni::JavaVM::from_raw(app.vm_as_ptr() as *mut _) }.ok()?;
     // Permanently: a guard would detach the app's own thread when dropped.
     let mut env = vm.attach_current_thread_permanently().ok()?;
     let activity = unsafe { JObject::from_raw(app.activity_as_ptr() as jni::sys::jobject) };
-    let text = (|| -> jni::errors::Result<Option<String>> {
+    let result = work(&mut env, &activity);
+    if env.exception_check().unwrap_or(false) {
+        let _ = env.exception_clear();
+    }
+    // The activity reference belongs to NativeActivity: never delete it.
+    std::mem::forget(activity);
+    result.ok()
+}
+
+/// The text on the system clipboard, if there is any (ClipboardManager over JNI).
+#[cfg(target_os = "android")]
+fn system_clipboard() -> Option<String> {
+    use jni::objects::JString;
+    with_activity(|env, activity| -> jni::errors::Result<Option<String>> {
         let service = env.new_string("clipboard")?;
         let manager = env
-            .call_method(&activity, "getSystemService", "(Ljava/lang/String;)Ljava/lang/Object;", &[(&service).into()])?
+            .call_method(activity, "getSystemService", "(Ljava/lang/String;)Ljava/lang/Object;", &[(&service).into()])?
             .l()?;
         let clip = env.call_method(&manager, "getPrimaryClip", "()Landroid/content/ClipData;", &[])?.l()?;
         if clip.is_null() {
@@ -1767,7 +1790,7 @@ fn system_clipboard() -> Option<String> {
             .call_method(&clip, "getItemAt", "(I)Landroid/content/ClipData$Item;", &[0.into()])?
             .l()?;
         let chars = env
-            .call_method(&item, "coerceToText", "(Landroid/content/Context;)Ljava/lang/CharSequence;", &[(&activity).into()])?
+            .call_method(&item, "coerceToText", "(Landroid/content/Context;)Ljava/lang/CharSequence;", &[activity.into()])?
             .l()?;
         if chars.is_null() {
             return Ok(None);
@@ -1775,13 +1798,8 @@ fn system_clipboard() -> Option<String> {
         let string = JString::from(env.call_method(&chars, "toString", "()Ljava/lang/String;", &[])?.l()?);
         let text: String = env.get_string(&string)?.into();
         Ok(Some(text))
-    })();
-    if env.exception_check().unwrap_or(false) {
-        let _ = env.exception_clear();
-    }
-    // The activity reference belongs to NativeActivity: never delete it.
-    std::mem::forget(activity);
-    text.ok().flatten()
+    })
+    .flatten()
 }
 
 /// Header rows (name and value, a × to remove, t(Key::AddHeader)), for
@@ -1949,6 +1967,8 @@ struct App {
     autoplay: Option<String>,
     /// The player's state at the start of this frame.
     playback: Playback,
+    /// TV mode (Android TV, Fire TV, or `KLANG_TV=1`): the remote's focus.
+    tv: Option<tv::Tv>,
 }
 
 /// Where settings live when the platform hands us a directory (Android's
@@ -2080,7 +2100,9 @@ impl App {
             stream_pending: false,
             autoplay: None,
             playback: Playback::default(),
+            tv: tv::detect().then(tv::Tv::default),
         };
+        tv::ON.store(app.tv.is_some(), std::sync::atomic::Ordering::Relaxed);
         if app.logged_in {
             app.connect(&cc.egui_ctx);
         }
@@ -3447,6 +3469,7 @@ impl App {
     /// One frame: the login card until the client is up, then the three-pane layout.
     fn draw(&mut self, ctx: &egui::Context) {
         self.draw_screen(ctx);
+        self.tv_keyboard(ctx);
         let band = self.speaker_band(ctx);
         self.toast(ctx, band);
     }
@@ -3500,6 +3523,10 @@ impl App {
             self.login_ui(ctx);
             return;
         }
+        if self.tv.is_some() {
+            self.tv_screen(ctx);
+            return;
+        }
         if is_phone(ctx) {
             self.phone_top_bar(ctx);
             self.phone_bottom(ctx);
@@ -3533,7 +3560,7 @@ impl App {
                             self.settings_open = !self.settings_open;
                         }
                         if self.settings_open {
-                            self.settings_panel(ctx, gear.rect);
+                            self.settings_panel(ctx, gear.rect, false);
                         }
                     });
                 });
@@ -3872,7 +3899,13 @@ impl App {
                     egui::ScrollArea::vertical()
                         .max_height(room)
                         .min_scrolled_height(room)
-                        .show(ui, |ui| self.login_form(ui, ctx));
+                        .show(ui, |ui| {
+                            // On a TV the card follows the focus, e.g. down to Connect.
+                            if let Some(rect) = self.tv.as_mut().and_then(|tv| tv.reveal.take()) {
+                                ui.scroll_to_rect(rect, Some(egui::Align::Center));
+                            }
+                            self.login_form(ui, ctx);
+                        });
                 });
             });
     }
@@ -3901,6 +3934,9 @@ impl App {
             ui.add(egui::Label::new(
                 egui::RichText::new(t(Key::ConnectTitle)).color(TEXT_WEAK),
             ));
+            if self.tv.is_some() {
+                ui.add(egui::Label::new(egui::RichText::new(t(Key::TvTypeHint)).size(TEXT_SMALL).color(text_faint())).wrap());
+            }
         });
 
         let mut submit = false;
@@ -4076,7 +4112,7 @@ impl App {
                             self.settings_open = !self.settings_open;
                         }
                         if self.settings_open {
-                            self.settings_panel(ctx, gear.rect);
+                            self.settings_panel(ctx, gear.rect, false);
                         }
                         if icon_button(ui, Icon::Reload, t(Key::Reload)).clicked() {
                             self.refresh(ctx);
@@ -4138,8 +4174,13 @@ impl App {
         let (enter, changed) = {
             if std::mem::take(&mut self.focus_search) {
                 response.request_focus();
+                // A TV's search opens with its keyboard up.
+                if let Some(tv) = &mut self.tv {
+                    tv.raise_keyboard = true;
+                }
             }
-            (response.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)), response.changed())
+            let typed = tv::take_typed(ui, id, &mut self.search, false);
+            (response.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)), response.changed() || typed)
         };
         if enter {
             self.typed_at = None;
@@ -4328,10 +4369,11 @@ impl App {
         }
     }
 
-    /// The settings popup under the gear: downloads, speakers, sign out.
-    fn settings_panel(&mut self, ctx: &egui::Context, anchor: egui::Rect) {
+    /// The settings popup under the gear (`above` it on a TV's rail):
+    /// downloads, speakers, sign out.
+    fn settings_panel(&mut self, ctx: &egui::Context, anchor: egui::Rect, above: bool) {
         let mut close = false;
-        let outside = popover(ctx, "settings", anchor, false, 320.0, |ui| {
+        let outside = popover(ctx, "settings", anchor, above, 320.0, |ui| {
             ui.add(egui::Label::new(egui::RichText::new(t(Key::Settings)).font(strong(TEXT_TITLE)).color(TEXT)));
             ui.add_space(SPACE_XS);
             // Fetching what is missing needs the server's klang-requests.
@@ -4629,6 +4671,46 @@ impl App {
         }
     }
 
+    /// Music is coming out: here, or on the speaker it was sent to.
+    fn sounding(&self) -> bool {
+        match self.casting {
+            Some(_) => !self.echo_paused,
+            None => self.playback.playing,
+        }
+    }
+
+    /// Play or pause, on this device or the speaker; a song shown but not
+    /// loaded (after a restart) starts.
+    fn toggle_play(&mut self, ctx: &egui::Context) {
+        let Some(song) = self.now_playing.clone() else { return };
+        if self.casting.is_some() {
+            self.echo_paused = !self.echo_paused;
+            let now = ctx.input(|i| i.time);
+            if let Some((_, position, at)) = &mut self.echo_now {
+                if self.echo_paused {
+                    *position += ((now - *at) * 1000.0) as u64;
+                }
+                *at = now;
+            }
+            self.speaker_control(if self.echo_paused { Control::Pause } else { Control::Resume });
+        } else if self.playback.active {
+            self.player.toggle();
+        } else {
+            self.play(ctx, &song);
+        }
+    }
+
+    /// Next (`step` 1) or previous (-1) track, here or on the speaker.
+    fn step(&mut self, ctx: &egui::Context, step: isize) {
+        if self.casting.is_some() {
+            // The Echo has its own queue (and plays on past ours): it skips itself.
+            self.speaker_control(if step > 0 { Control::Next } else { Control::Previous });
+            self.echo_poll_at = ctx.input(|i| i.time) + 2.0;
+        } else {
+            self.skip(ctx, step);
+        }
+    }
+
     /// Previous, play/pause and next over a progress line that seeks on click.
     fn transport_ui(&mut self, ctx: &egui::Context, ui: &mut egui::Ui) {
         let area = ui.max_rect();
@@ -4661,30 +4743,12 @@ impl App {
                 .color(ON_ACCENT)
                 .paint_at(ui, play.shrink(PLAY_BUTTON / 4.0));
         } else {
-            let playing = match self.casting {
-                Some(_) => !self.echo_paused,
-                None => self.playback.playing,
-            };
-            let icon = if playing { Icon::Pause } else { Icon::Play };
+            let icon = if self.sounding() { Icon::Pause } else { Icon::Play };
             paint_icon(p, icon, play.center(), PLAY_BUTTON * 0.5, if loaded { ON_ACCENT } else { text_faint() });
         }
         focus_ring(ui, play, PILL, &response);
-        if loaded && response.clicked() && self.casting.is_some() {
-            self.echo_paused = !self.echo_paused;
-            let now = ctx.input(|i| i.time);
-            if let Some((_, position, at)) = &mut self.echo_now {
-                if self.echo_paused {
-                    *position += ((now - *at) * 1000.0) as u64;
-                }
-                *at = now;
-            }
-            self.speaker_control(if self.echo_paused { Control::Pause } else { Control::Resume });
-        } else if loaded && response.clicked() {
-            if self.playback.active {
-                self.player.toggle();
-            } else if let Some(song) = &song {
-                self.play(ctx, song);
-            }
+        if loaded && response.clicked() {
+            self.toggle_play(ctx);
         }
 
         for (icon, step, enabled) in [(Icon::Previous, -1, has_previous), (Icon::Next, 1, has_next)] {
@@ -4701,12 +4765,8 @@ impl App {
                 _ => TEXT_WEAK,
             };
             paint_icon(ui.painter(), icon, center, ICON, color);
-            if enabled && response.clicked() && casting {
-                // The Echo has its own queue (and plays on past ours): it skips itself.
-                self.speaker_control(if step > 0 { Control::Next } else { Control::Previous });
-                self.echo_poll_at = ctx.input(|i| i.time) + 2.0;
-            } else if enabled && response.clicked() {
-                self.skip(ctx, step);
+            if enabled && response.clicked() {
+                self.step(ctx, step);
             }
         }
 
@@ -4776,17 +4836,36 @@ impl App {
     // -- content ------------------------------------------------------------
 
     fn content_panel(&mut self, ctx: &egui::Context) {
+        // A TV keeps 5 % clear on every side; its player has no scrolling.
+        let screen = ctx.screen_rect();
+        let (outer, inner) = match &self.tv {
+            Some(_) => {
+                let (side, top) = ((screen.width() * 0.05).round() as i8, (screen.height() * 0.05).round() as i8);
+                let left = if matches!(self.view, View::NowPlaying) { side } else { 0 };
+                (egui::Margin { left, right: side - 8, top, bottom: top }, egui::Margin { left: 16, right: 8, top: 8, bottom: 24 })
+            }
+            None => {
+                let side = if is_phone(ctx) { 16 } else { 24 };
+                (egui::Margin { right: SPACE_S as i8, ..Default::default() }, egui::Margin { left: side, right: side, top: 16, bottom: 32 })
+            }
+        };
         egui::CentralPanel::default()
-            .frame(surface(BG, egui::Margin { right: SPACE_S as i8, ..Default::default() }))
+            .frame(surface(BG, outer))
             .show(ctx, |ui| {
+                if self.tv.is_some() && matches!(self.view, View::NowPlaying) {
+                    self.tv_now_playing(ctx, ui);
+                    return;
+                }
                 egui::ScrollArea::vertical()
                     .id_salt(self.view_key())
                     .auto_shrink([false, false])
                     .show(ui, |ui| {
+                        // The D-pad moved the focus out of view: bring it in.
+                        if let Some(rect) = self.tv.as_mut().and_then(|tv| tv.reveal.take()) {
+                            ui.scroll_to_rect(rect, Some(egui::Align::Center));
+                        }
                         ui.spacing_mut().item_spacing = egui::vec2(SPACE_S, SPACE_S);
-                        let side = if is_phone(ctx) { 16 } else { 24 };
-                        surface(egui::Color32::TRANSPARENT, egui::Margin { left: side, right: side, top: 16, bottom: 32 })
-                            .show(ui, |ui| self.content(ctx, ui));
+                        surface(egui::Color32::TRANSPARENT, inner).show(ui, |ui| self.content(ctx, ui));
                     });
             });
     }
@@ -4810,7 +4889,14 @@ impl App {
                 view_heading(ui, "Playlists", (!self.playlists.is_empty()).then(|| self.playlists.len().to_string()));
                 self.playlist_grid(ctx, ui);
             }
-            View::Search => self.search_view(ctx, ui),
+            View::Search => {
+                // A TV has no top bar: the field leads the page.
+                if self.tv.is_some() {
+                    ui.horizontal(|ui| self.search_field(ctx, ui));
+                    ui.add_space(SPACE_L);
+                }
+                self.search_view(ctx, ui);
+            }
             View::Downloads => self.downloads_view(ctx, ui),
             View::Lyrics => self.lyrics_view(ctx, ui),
             View::CatalogueArtist { .. } => self.catalogue_artist_view(ctx, ui),
@@ -5335,7 +5421,7 @@ impl App {
     /// A grid of album covers that fills the width.
     /// `years` puts the year under each title instead of the artist.
     fn album_tiles(&mut self, ctx: &egui::Context, ui: &mut egui::Ui, albums: &[Album], years: bool) {
-        let card = tile_width(ui.available_width(), SPACE_L, 176.0, 240.0);
+        let card = tile_width(ui.available_width(), SPACE_L, self.tile_ideal(), 240.0);
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing = egui::vec2(SPACE_L, SPACE_XL);
             for album in albums {
@@ -5366,6 +5452,11 @@ impl App {
         });
     }
 
+    /// How wide a cover tile would like to be: four or five to a row on a TV.
+    fn tile_ideal(&self) -> f32 {
+        if self.tv.is_some() { 128.0 } else { 176.0 }
+    }
+
     fn playlist_grid(&mut self, ctx: &egui::Context, ui: &mut egui::Ui) {
         let playlists = self.playlists.clone();
         if playlists.is_empty() {
@@ -5378,7 +5469,7 @@ impl App {
             );
             return;
         }
-        let card = tile_width(ui.available_width(), SPACE_L, 176.0, 240.0);
+        let card = tile_width(ui.available_width(), SPACE_L, self.tile_ideal(), 240.0);
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing = egui::vec2(SPACE_L, SPACE_XL);
             for playlist in &playlists {
@@ -5876,7 +5967,9 @@ impl App {
             cover.rect.left_bottom() + egui::vec2(0.0, SPACE_S),
             egui::vec2(size, text_height - SPACE_S),
         );
-        let title_hit = card.interact(text_rect, tile_id.with("title"), egui::Sense::click());
+        // On a TV the remote stops on the cover only, not again on the title.
+        let title_sense = if self.tv.is_some() { egui::Sense::hover() } else { egui::Sense::click() };
+        let title_hit = card.interact(text_rect, tile_id.with("title"), title_sense);
         // Hovering anywhere on the tile counts, so the play button never flickers away.
         let hover = card
             .interact(cover.rect.union(text_rect), tile_id.with("hover"), egui::Sense::hover())
@@ -6006,6 +6099,14 @@ fn root_view(frame: &impl raw_window_handle::HasWindowHandle) -> *mut objc2::run
 
 impl eframe::App for App {
 
+    /// In TV mode the remote's arrows, Back and Select on a text field go to
+    /// the focus model (`tv`), not to egui.
+    fn raw_input_hook(&mut self, _ctx: &egui::Context, raw_input: &mut egui::RawInput) {
+        if let Some(tv) = &mut self.tv {
+            tv.filter(raw_input);
+        }
+    }
+
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         #[cfg(target_os = "ios")]
         {
@@ -6013,6 +6114,10 @@ impl eframe::App for App {
             native_text::begin_frame(ctx, root_view(_frame));
         }
         self.pump(ctx);
+        if self.tv.is_some() {
+            tv::fit_zoom(ctx);
+            self.tv_input(ctx);
+        }
         // Wishes on their way are checked every few seconds.
         let now = ctx.input(|i| i.time);
         if self.wishes.values().any(Request::pending) {
@@ -6098,8 +6203,10 @@ impl eframe::App for App {
         // it only needs to know what comes next.
         self.sync_player();
         self.draw(ctx);
+        self.tv_end_frame(ctx);
+        // A TV types with its own keyboard (see `tv`): the system's stays away.
         #[cfg(target_os = "android")]
-        sync_soft_keyboard(ctx);
+        sync_soft_keyboard(ctx, self.tv.is_none());
         #[cfg(target_os = "ios")]
         native_text::end_frame();
         // Offline at start or after a hiccup: try again until the server answers.
@@ -6139,12 +6246,12 @@ fn window_icon() -> egui::IconData {
 #[cfg(target_os = "android")]
 static ANDROID_APP: std::sync::OnceLock<winit::platform::android::activity::AndroidApp> = std::sync::OnceLock::new();
 
-/// Show the keyboard while egui wants text, hide it after.
+/// Show the keyboard while egui wants text (and it is `allowed`), hide it after.
 #[cfg(target_os = "android")]
-fn sync_soft_keyboard(ctx: &egui::Context) {
+fn sync_soft_keyboard(ctx: &egui::Context, allowed: bool) {
     use std::sync::atomic::{AtomicBool, Ordering};
     static SHOWN: AtomicBool = AtomicBool::new(false);
-    let wanted = ctx.output(|output| output.ime.is_some());
+    let wanted = allowed && ctx.output(|output| output.ime.is_some());
     if wanted != SHOWN.load(Ordering::Relaxed) {
         if let Some(app) = ANDROID_APP.get() {
             if wanted {
@@ -6157,20 +6264,35 @@ fn sync_soft_keyboard(ctx: &egui::Context) {
     }
 }
 
-/// Android's entry point: the same app, laid out for the phone by its width.
+/// Android's entry point: the same app, laid out for the phone by its width,
+/// or for the TV. eframe runs on an event loop of our own, so the remote's
+/// media keys can be picked out first (`tv::Remote`).
 #[cfg(target_os = "android")]
 #[no_mangle]
 fn android_main(app: winit::platform::android::activity::AndroidApp) {
+    use winit::platform::android::EventLoopBuilderExtAndroid as _;
+    use winit::platform::run_on_demand::EventLoopExtRunOnDemand as _;
     android_logger::init_once(android_logger::Config::default().with_max_level(log::LevelFilter::Info));
     if let Some(dir) = app.internal_data_path() {
         let _ = DATA_DIR.set(dir);
     }
     let _ = ANDROID_APP.set(app.clone());
+    let mut event_loop = match winit::event_loop::EventLoop::<eframe::UserEvent>::with_user_event()
+        .with_android_app(app.clone())
+        .build()
+    {
+        Ok(event_loop) => event_loop,
+        Err(error) => {
+            log::error!("klang: {error}");
+            return;
+        }
+    };
     let options = eframe::NativeOptions {
         android_app: Some(app),
         ..Default::default()
     };
-    if let Err(error) = eframe::run_native("klang", options, Box::new(|cc| Ok(Box::new(App::new(cc))))) {
+    let eframe = eframe::create_native("klang", options, Box::new(|cc| Ok(Box::new(App::new(cc)))), &event_loop);
+    if let Err(error) = event_loop.run_app_on_demand(&mut tv::Remote(eframe)) {
         log::error!("klang: {error}");
     }
 }
