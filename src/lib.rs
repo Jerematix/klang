@@ -30,7 +30,7 @@ use api::{
     Playlist, Recent, Request, SearchHit, Settings, Song,
 };
 use player::{Download, Item, Player};
-use speakers::{MusicAssistant, Speaker};
+use speakers::{Control, Echos, Speaker};
 
 // ---------------------------------------------------------------------------
 // Design tokens: one palette, one type scale, one spacing scale.
@@ -1379,10 +1379,10 @@ enum Msg {
     Wished(String, Result<Request, String>),
     /// The server's wishes as they stand now.
     Wishes(Vec<Request>),
-    /// Music Assistant's speakers, or why they could not be listed.
+    /// The Echos the server knows, or why they could not be listed.
     Speakers(Result<Vec<Speaker>, String>),
     /// The queue went to this speaker, or did not.
-    Cast(Result<String, String>),
+    Cast(Result<Speaker, String>),
     AlbumTracks(Box<Album>, Vec<Song>),
     Playlists(Vec<Playlist>),
     PlaylistTracks(Vec<Song>),
@@ -1880,7 +1880,9 @@ struct App {
     /// The speaker picker is open; the speakers it found; where music plays now.
     speakers_open: bool,
     speakers: Option<Result<Vec<Speaker>, String>>,
-    casting: Option<String>,
+    casting: Option<Speaker>,
+    /// The Echo was paused from here (the play button shows Play then).
+    echo_paused: bool,
     /// A short confirmation in the top bar, e.g. "Als Nächstes: …", and when it appeared.
     notice: Option<String>,
     notice_at: Option<f64>,
@@ -2023,6 +2025,7 @@ impl App {
             speakers_open: false,
             speakers: None,
             casting: None,
+            echo_paused: false,
             notice: None,
             notice_at: None,
             typed_at: None,
@@ -2742,6 +2745,17 @@ impl App {
     /// Start `song` as soon as its first half minute is in: from the
     /// download already running for it, or one started now.
     fn play(&mut self, ctx: &egui::Context, song: &Song) {
+        if let Some(speaker) = self.casting.clone() {
+            // Music plays on an Echo: the pick (and the queue after it) goes there.
+            self.now_playing = Some(song.clone());
+            let from = self.queue.iter().position(|queued| queued.id == song.id);
+            let ids: Vec<String> = match from {
+                Some(from) => self.queue[from..].iter().map(|queued| queued.id.clone()).collect(),
+                None => vec![song.id.clone()],
+            };
+            self.send_to_speaker(&speaker, ids, 0);
+            return;
+        }
         self.now_playing = Some(song.clone());
         // Every start is a new play to count, a replay of the same song too.
         self.announced = None;
@@ -3238,9 +3252,10 @@ impl App {
                     }
                 }
                 Msg::Speakers(found) => self.speakers = Some(found),
-                Msg::Cast(Ok(name)) => {
-                    self.casting = Some(name.clone());
-                    self.notice = Some(format!("Spielt auf {name}"));
+                Msg::Cast(Ok(speaker)) => {
+                    self.notice = Some(format!("Spielt gleich auf {}", speaker.name));
+                    self.casting = Some(speaker);
+                    self.echo_paused = false;
                 }
                 Msg::Cast(Err(error)) => self.status = Some(error),
                 Msg::ArtistTop(name, songs) => {
@@ -4177,22 +4192,23 @@ impl App {
         }
     }
 
-    /// Ask Music Assistant for its speakers, when it is set up.
+    /// Ask the server for the Echos.
     fn load_speakers(&mut self) {
-        if self.settings.speakers_url.trim().is_empty() || self.settings.speakers_token.trim().is_empty() {
-            self.speakers = None;
+        let Some(client) = self.client.clone() else {
+            self.speakers = Some(Err("Erst anmelden".into()));
             return;
-        }
-        let assistant = MusicAssistant::new(&self.settings);
+        };
+        self.speakers = None;
         let tx = self.tx.clone();
         std::thread::spawn(move || {
-            let _ = tx.send(Msg::Speakers(assistant.speakers()));
+            let _ = tx.send(Msg::Speakers(Echos::new(client).speakers()));
         });
     }
 
-    /// Send the queue from the current song on to `speaker`; this Mac goes quiet.
+    /// Send the queue from the current song on to `speaker`; this device goes quiet.
     fn cast_to(&mut self, speaker: &Speaker) {
-        let ids: Vec<String> = match self.queue_position() {
+        let position = self.queue_position();
+        let ids: Vec<String> = match position {
             Some(position) => self.queue[position..].iter().map(|song| song.id.clone()).collect(),
             None => self.queue.iter().map(|song| song.id.clone()).collect(),
         };
@@ -4200,72 +4216,72 @@ impl App {
             self.notice = Some("Erst etwas abspielen, dann auf einen Lautsprecher schicken".into());
             return;
         }
-        if self.playback.playing {
-            self.player.toggle();
-        }
-        let assistant = MusicAssistant::new(&self.settings);
-        let (tx, speaker) = (self.tx.clone(), speaker.clone());
-        std::thread::spawn(move || {
-            let sent = assistant.play(&speaker.id, &ids).map(|_| speaker.name.clone());
-            let _ = tx.send(Msg::Cast(sent));
-        });
+        // Pick up where this device is, unless it is at the very start.
+        let offset = if self.playback.active { self.playback.position_ms } else { 0 };
+        self.send_to_speaker(speaker, ids, offset);
         self.speakers_open = false;
     }
 
-    /// The popup above the speaker button: set Music Assistant up, or pick a speaker.
+    fn send_to_speaker(&mut self, speaker: &Speaker, ids: Vec<String>, offset_ms: u64) {
+        let Some(client) = self.client.clone() else { return };
+        if self.playback.active {
+            self.player.stop();
+        }
+        let (tx, speaker) = (self.tx.clone(), speaker.clone());
+        self.notice = Some(format!("Schicke an {} …", speaker.name));
+        std::thread::spawn(move || {
+            let sent = Echos::new(client).play(&speaker, &ids, offset_ms).map(|_| speaker);
+            let _ = tx.send(Msg::Cast(sent));
+        });
+    }
+
+    /// Tell the speaker music plays on now; quietly, errors go to the status line.
+    fn speaker_control(&mut self, control: Control) {
+        let (Some(client), Some(speaker)) = (self.client.clone(), self.casting.clone()) else { return };
+        let tx = self.tx.clone();
+        std::thread::spawn(move || {
+            if let Err(error) = Echos::new(client).control(&speaker, control) {
+                let _ = tx.send(Msg::Cast(Err(error)));
+            }
+        });
+    }
+
+    /// The popup above the speaker button: this device or an Echo.
     fn speaker_picker(&mut self, ctx: &egui::Context, anchor: egui::Rect) {
         let mut close = false;
         let outside = popover(ctx, "speakers", anchor, true, 300.0, |ui| {
                     ui.add(egui::Label::new(egui::RichText::new("Abspielen auf").font(strong(TEXT_TITLE)).color(TEXT)));
-                    // This Mac is always a choice: it takes the music back.
+                    // This device is always a choice: it takes the music back.
                     let here = self.casting.is_none();
-                    if speaker_row(ui, "Dieser Mac", "klang", here).clicked() {
-                        self.casting = None;
+                    let this = if cfg!(any(target_os = "ios", target_os = "android")) { "Dieses Handy" } else { "Dieser Computer" };
+                    if speaker_row(ui, this, "klang", here).clicked() {
+                        if !here {
+                            self.speaker_control(Control::Pause);
+                            self.casting = None;
+                            self.echo_paused = false;
+                        }
                         close = true;
                     }
-                    // Suggest the address next to the music server: music.x -> music-assistant.x.
-                    if self.settings.speakers_url.trim().is_empty() {
-                        if let Some(host) = self.settings.base.strip_prefix("https://music.") {
-                            self.settings.speakers_url = format!("https://music-assistant.{}", host.trim_end_matches('/'));
-                        }
-                    }
                     match self.speakers.clone() {
-                        None if self.settings.speakers_token.trim().is_empty() => {
-                            ui.add_space(SPACE_S);
-                            ui.add(egui::Label::new(
-                                egui::RichText::new(
-                                    "Lautsprecher wie Alexa kommen über Music Assistant. Dazu ein Token aus Music Assistant › Einstellungen › Profil › Tokens. Ohne eigene Header gehen die des Servers mit.",
-                                )
-                                .size(TEXT_SMALL)
-                                .color(TEXT_WEAK),
-                            ).wrap());
-                            login_field(ui, "Music Assistant", &mut self.settings.speakers_url, false, "https://music-assistant.…");
-                            login_field(ui, "Token", &mut self.settings.speakers_token, true, "");
-                            header_editor(ui, &mut self.settings.speakers_headers, "Header (optional)", false);
-                            if accent_button(ui, None, "Verbinden", ui.available_width()).clicked() {
-                                self.save_settings();
-                                self.load_speakers();
-                            }
-                        }
                         None => {
                             ui.add(egui::Spinner::new().size(ICON).color(ACCENT));
                         }
                         Some(Err(error)) => {
                             ui.add(egui::Label::new(egui::RichText::new(error).size(TEXT_SMALL).color(DANGER)).wrap());
-                            if quiet_link(ui, "Zugang ändern").clicked() {
-                                self.settings.speakers_token.clear();
-                                self.speakers = None;
+                            if quiet_link(ui, "Nochmal versuchen").clicked() {
+                                self.load_speakers();
                             }
                         }
                         Some(Ok(found)) if found.is_empty() => {
                             ui.add(egui::Label::new(
-                                egui::RichText::new("Music Assistant kennt noch keine Lautsprecher.").size(TEXT_SMALL).color(TEXT_WEAK),
+                                egui::RichText::new("Der Server kennt noch keine Lautsprecher.").size(TEXT_SMALL).color(TEXT_WEAK),
                             ));
                         }
                         Some(Ok(found)) => {
                             for speaker in &found {
-                                let active = self.casting.as_deref() == Some(speaker.name.as_str());
-                                if speaker_row(ui, &speaker.name, &speaker.kind, active).clicked() {
+                                let active = self.casting.as_ref().is_some_and(|on| on.id == speaker.id);
+                                let kind = if speaker.kind == "alexa" { "Alexa" } else { speaker.kind.as_str() };
+                                if speaker_row(ui, &speaker.name, kind, active).clicked() {
                                     self.cast_to(speaker);
                                 }
                             }
@@ -4291,6 +4307,9 @@ impl App {
             self.volume = ((pointer.x - track.left()) / track.width()).clamp(0.0, 1.0);
             self.muted = false;
             self.player.set_volume(self.volume);
+        }
+        if self.casting.is_some() && (response.drag_stopped() || response.clicked()) {
+            self.speaker_control(Control::Volume(self.volume));
         }
         let level = if self.muted { 0.0 } else { self.volume };
         let p = ui.painter();
@@ -4383,11 +4402,18 @@ impl App {
                 .color(ON_ACCENT)
                 .paint_at(ui, play.shrink(PLAY_BUTTON / 4.0));
         } else {
-            let icon = if self.playback.playing { Icon::Pause } else { Icon::Play };
+            let playing = match self.casting {
+                Some(_) => !self.echo_paused,
+                None => self.playback.playing,
+            };
+            let icon = if playing { Icon::Pause } else { Icon::Play };
             paint_icon(p, icon, play.center(), PLAY_BUTTON * 0.5, if loaded { ON_ACCENT } else { text_faint() });
         }
         focus_ring(ui, play, PILL, &response);
-        if loaded && response.clicked() {
+        if loaded && response.clicked() && self.casting.is_some() {
+            self.echo_paused = !self.echo_paused;
+            self.speaker_control(if self.echo_paused { Control::Pause } else { Control::Resume });
+        } else if loaded && response.clicked() {
             if self.playback.active {
                 self.player.toggle();
             } else if let Some(song) = &song {

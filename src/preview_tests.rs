@@ -256,6 +256,7 @@ impl Shot {
             speakers_open: false,
             speakers: None,
             casting: None,
+            echo_paused: false,
             notice: None,
             notice_at: None,
             typed_at: None,
@@ -736,7 +737,7 @@ fn preview_tracks() {
         speakers::Speaker { id: "echo-2".into(), name: "Echo Wohnzimmer".into(), kind: "alexa".into() },
         speakers::Speaker { id: "sonos-1".into(), name: "Sonos Bad".into(), kind: "sonos".into() },
     ]));
-    shot.app.casting = Some("Echo Küche".into());
+    shot.app.casting = Some(speakers::Speaker { id: "echo-1".into(), name: "Echo Küche".into(), kind: "alexa".into() });
     shot.playing = Some(false);
     shot.shot("12d-speakers", None);
 

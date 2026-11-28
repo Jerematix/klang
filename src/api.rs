@@ -315,6 +315,37 @@ impl Client {
         request
     }
 
+    /// The music server's address, without a trailing slash.
+    pub fn base(&self) -> String {
+        self.settings.base.trim_end_matches('/').to_owned()
+    }
+
+    /// A GET or POST to `url` beside the music server, with the gate's credentials.
+    pub fn get(&self, url: &str) -> reqwest::blocking::RequestBuilder {
+        self.gate(self.http.get(url))
+    }
+
+    pub fn post(&self, url: &str) -> reqwest::blocking::RequestBuilder {
+        self.gate(self.http.post(url))
+    }
+
+    /// Send `request`; its JSON answer, or the server's error text.
+    pub fn gate_json(&self, request: reqwest::blocking::RequestBuilder) -> Result<Value, String> {
+        let response = request.send().map_err(|error| format!("Lautsprecher: {error}"))?;
+        let status = response.status();
+        let value: Value = response.json().unwrap_or(Value::Null);
+        if !status.is_success() {
+            let why = value.get("error").and_then(Value::as_str).unwrap_or_default();
+            return Err(match status.as_u16() {
+                404 => "Lautsprecher: der Server kennt /klang-echo noch nicht".to_owned(),
+                502 => "Lautsprecher: Home Assistant antwortet nicht".to_owned(),
+                _ if !why.is_empty() => format!("Lautsprecher: {why}"),
+                _ => format!("Lautsprecher: HTTP {status}"),
+            });
+        }
+        Ok(value)
+    }
+
     pub fn new(settings: Settings) -> Result<Self, String> {
         let http = http_builder()
             .timeout(Duration::from_secs(60))
