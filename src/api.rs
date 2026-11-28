@@ -26,12 +26,6 @@ pub struct Settings {
     /// Optional HTTP Basic pair for the same gate.
     pub basic_user: String,
     pub basic_password: String,
-    /// Music Assistant, for playing on speakers (Alexa, Sonos, …): its URL
-    /// and a long-lived token.
-    pub speakers_url: String,
-    pub speakers_token: String,
-    /// Headers for Music Assistant's gate; when none are set, the server's go along.
-    pub speakers_headers: Vec<Header>,
     /// Offer what the library lacks from the catalogue, fetched to the server
     /// (Lidarr for the album, the importer for the song right away). On unless
     /// switched off; the old key `downloads` defaulted to off, so it is renamed.
@@ -53,11 +47,6 @@ pub struct Header {
 impl Settings {
     /// Bring an older settings file up to date: its `api_key` becomes a header.
     pub fn migrate(&mut self) {
-        // Music Assistant moved from the VPN-only "music-assistant.k3s.…" to the
-        // public "music-assistant.…" behind the gate.
-        if self.speakers_url.contains("music-assistant.k3s.") {
-            self.speakers_url = self.speakers_url.replace("music-assistant.k3s.", "music-assistant.");
-        }
         let key = std::mem::take(&mut self.api_key);
         if !key.is_empty() && !self.headers.iter().any(|header| header.name.eq_ignore_ascii_case("x-api-key")) {
             self.headers.push(Header {
@@ -1231,6 +1220,17 @@ mod settings_tests {
         let mut again: Settings = serde_json::from_str(&saved).unwrap();
         again.migrate();
         assert_eq!(again.headers.len(), 1);
+    }
+
+    #[test]
+    fn old_settings_file_still_loads() {
+        // Fields of older versions (the Music Assistant speakers) are ignored, not an error.
+        let raw = r#"{"base":"https://m.example","user":"u","password":"p","speakers_url":"https://ma.example",
+            "speakers_token":"t","speakers_headers":[{"name":"X","value":"y"}],"server_downloads":false}"#;
+        let settings: Settings = serde_json::from_str(raw).unwrap();
+        assert_eq!(settings.base, "https://m.example");
+        assert!(!settings.downloads);
+        assert!(!serde_json::to_string(&settings).unwrap().contains("speakers"));
     }
 }
 

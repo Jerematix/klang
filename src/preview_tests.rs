@@ -732,8 +732,6 @@ fn preview_tracks() {
     shot.app.now_playing = Some(tracks()[0].clone());
     shot.app.queue = tracks();
     shot.app.speakers_open = true;
-    shot.app.settings.speakers_url = "https://music-assistant.example.org".into();
-    shot.app.settings.speakers_token = "token".into();
     shot.app.speakers = Some(Ok(vec![
         speakers::Speaker { id: "echo-1".into(), name: "Echo Küche".into(), kind: "alexa".into() },
         speakers::Speaker { id: "echo-2".into(), name: "Echo Wohnzimmer".into(), kind: "alexa".into() },
@@ -748,7 +746,6 @@ fn preview_tracks() {
     shot.app.albums = library();
     shot.app.settings_open = true;
     shot.app.settings.downloads = true;
-    shot.app.settings.speakers_url = "https://music-assistant.example.org".into();
     shot.shot("12e-settings", None);
     shot.app.settings.downloads = false;
 
