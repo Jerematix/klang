@@ -220,6 +220,7 @@ impl Shot {
             reconnect_tries: 0,
             trying_new_login: false,
             client: Some(Arc::new(Client::new(Settings::default()).unwrap())),
+            upcoming_sent: String::new(),
             offline: crate::offline::Offline::open(std::env::temp_dir().join(format!("klang-offline-test-{}", std::process::id()))),
             view: View::Albums,
             artists: Vec::new(),

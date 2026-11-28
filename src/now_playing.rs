@@ -2,8 +2,6 @@
 //! Island (MPNowPlayingInfoCenter), and their buttons (MPRemoteCommandCenter)
 //! back into klang.
 
-use std::sync::mpsc::{channel, Receiver, Sender};
-use std::sync::{Mutex, OnceLock};
 
 use block2::RcBlock;
 use objc2::rc::Retained;
@@ -31,35 +29,24 @@ pub enum Remote {
     Seek(f64),
 }
 
-static EVENTS: OnceLock<Mutex<Receiver<Remote>>> = OnceLock::new();
-
-/// What was shown last, to only tell iOS about changes.
-#[derive(Clone, PartialEq, Default)]
-pub struct Shown {
-    pub id: String,
-    pub playing: bool,
-    pub elapsed: u64,
-}
-
-/// Hook up the lock screen buttons; `wake` asks klang to draw (and so read them).
-pub fn install(wake: impl Fn() + Send + Sync + 'static) {
-    let (tx, rx) = channel();
-    if EVENTS.set(Mutex::new(rx)).is_err() {
+/// Hook up the lock screen buttons to `on`, which runs on whatever thread
+/// MediaPlayer calls from, also while the app is in the background. Once.
+pub fn install(on: impl Fn(Remote) + Send + Sync + 'static) {
+    static DONE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    if DONE.swap(true, std::sync::atomic::Ordering::SeqCst) {
         return;
     }
-    let wake = std::sync::Arc::new(wake);
+    let on = std::sync::Arc::new(on);
     unsafe {
         let center: *mut AnyObject = msg_send![class!(MPRemoteCommandCenter), sharedCommandCenter];
         if center.is_null() {
             return;
         }
         let add = |command: *mut AnyObject, make: fn(*mut AnyObject) -> Option<Remote>| {
-            let tx: Sender<Remote> = tx.clone();
-            let wake = wake.clone();
+            let on = on.clone();
             let handler = RcBlock::new(move |event: *mut AnyObject| -> isize {
                 if let Some(remote) = make(event) {
-                    let _ = tx.send(remote);
-                    wake();
+                    on(remote);
                 }
                 0 // MPRemoteCommandHandlerStatusSuccess
             });
@@ -76,11 +63,6 @@ pub fn install(wake: impl Fn() + Send + Sync + 'static) {
             Some(Remote::Seek(seconds))
         });
     }
-}
-
-/// Buttons pressed since the last call.
-pub fn pending() -> Vec<Remote> {
-    EVENTS.get().map(|rx| rx.lock().unwrap().try_iter().collect()).unwrap_or_default()
 }
 
 fn ns_string(text: &str) -> Retained<AnyObject> {

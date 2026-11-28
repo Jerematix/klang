@@ -29,7 +29,7 @@ use api::{
     CatalogueTrack, Client, Header,
     Playlist, Recent, Request, SearchHit, Settings, Song,
 };
-use player::{Download, Player};
+use player::{Download, Item, Player};
 use speakers::{MusicAssistant, Speaker};
 
 // ---------------------------------------------------------------------------
@@ -1401,7 +1401,7 @@ impl Playback {
     fn of(player: &Player, stream_pending: bool) -> Self {
         let state = player.state();
         Self {
-            loading: stream_pending && !state.active,
+            loading: (stream_pending && !state.active) || state.loading,
             active: state.active,
             playing: state.active && !state.paused,
             elapsed: state.elapsed,
@@ -1812,6 +1812,8 @@ struct App {
     client: Option<Arc<Client>>,
     /// Songs on the device.
     offline: Arc<offline::Offline>,
+    /// The ids last handed to the player as "what comes next".
+    upcoming_sent: String,
     view: View,
     artists: Vec<Artist>,
     albums: Vec<Album>,
@@ -1935,8 +1937,6 @@ impl App {
         {
             attach_to_scene(cc);
             play_through_silent_mode();
-            let ctx = cc.egui_ctx.clone();
-            now_playing::install(move || ctx.request_repaint());
         }
         install_style(&cc.egui_ctx);
         let settings: Settings = std::fs::read_to_string(settings_path())
@@ -1958,6 +1958,7 @@ impl App {
                 offline.on_change(move || ctx.request_repaint());
                 offline
             },
+            upcoming_sent: String::new(),
             settings,
             client: None,
             view: View::Albums,
@@ -2053,6 +2054,7 @@ impl App {
         match Client::new(self.settings.clone()) {
             Ok(client) => {
                 self.client = Some(Arc::new(client));
+                self.setup_player(ctx);
                 self.login_error = None;
                 // Prove the credentials work instead of failing later on an
                 // empty library, and show which server answered.
@@ -2558,68 +2560,6 @@ impl App {
         }
     }
 
-    /// Lock screen and Control Center: show what plays, take their buttons.
-    #[cfg(target_os = "ios")]
-    fn sync_now_playing(&mut self, ctx: &egui::Context) {
-        use std::cell::RefCell;
-        thread_local! {
-            /// What iOS was told last, and when (egui time).
-            static SHOWN: RefCell<Option<(now_playing::Shown, f64)>> = const { RefCell::new(None) };
-        }
-        for remote in now_playing::pending() {
-            match remote {
-                now_playing::Remote::Play if !self.playback.playing => self.toggle_or_start(ctx),
-                now_playing::Remote::Pause if self.playback.playing => self.player.toggle(),
-                now_playing::Remote::Toggle => self.toggle_or_start(ctx),
-                now_playing::Remote::Next => self.skip(ctx, 1),
-                now_playing::Remote::Previous => {
-                    if self.playback.elapsed > 3 {
-                        self.player.seek(0);
-                    } else {
-                        self.skip(ctx, -1);
-                    }
-                }
-                now_playing::Remote::Seek(seconds) => self.player.seek(seconds.max(0.0) as u64),
-                _ => {}
-            }
-        }
-        let now = ctx.input(|i| i.time);
-        let shown = self.now_playing.as_ref().map(|song| now_playing::Shown {
-            id: song.id.clone(),
-            playing: self.playback.playing,
-            elapsed: self.playback.elapsed,
-        });
-        let changed = SHOWN.with_borrow(|last| match (last, &shown) {
-            (None, None) => false,
-            (Some((was, at)), Some(is)) => {
-                // While playing, iOS runs the clock itself: only a jump is news.
-                let expected = was.elapsed as f64 + if was.playing { now - at } else { 0.0 };
-                was.id != is.id || was.playing != is.playing || (is.elapsed as f64 - expected).abs() > 2.5
-            }
-            _ => true,
-        });
-        if !changed {
-            return;
-        }
-        match (&shown, &self.now_playing) {
-            (Some(state), Some(song)) => {
-                let cover = std::fs::read(picture_cache_path(&self.settings.base, &song.cover_art)).ok().filter(|b| !b.is_empty());
-                now_playing::show(Some((&song.title, &song.artist, &song.album, song.duration)), state.elapsed, state.playing, cover.as_deref());
-            }
-            _ => now_playing::show(None, 0, false, None),
-        }
-        SHOWN.with_borrow_mut(|last| *last = shown.map(|state| (state, now)));
-    }
-
-    #[cfg(target_os = "ios")]
-    fn toggle_or_start(&mut self, ctx: &egui::Context) {
-        if self.playback.active {
-            self.player.toggle();
-        } else if let Some(song) = self.now_playing.clone() {
-            self.play(ctx, &song);
-        }
-    }
-
     fn downloads_view(&mut self, ctx: &egui::Context, ui: &mut egui::Ui) {
         let songs = self.offline.songs();
         view_heading(ui, "Auf diesem Gerät", Some(songs.len().to_string()));
@@ -2766,8 +2706,101 @@ impl App {
             _ => 512 * 1024,
         };
         if done || have >= enough {
-            self.player.play(download);
+            let item = self.item_of(&song);
+            self.player.play(download, item);
             self.stream_pending = false;
+        }
+    }
+
+    /// A song as the player knows it, with its cover file for the lock screen.
+    fn item_of(&self, song: &Song) -> Item {
+        let cover = picture_cache_path(&self.settings.base, &song.cover_art);
+        Item {
+            id: song.id.clone(),
+            title: song.title.clone(),
+            artist: song.artist.clone(),
+            album: song.album.clone(),
+            duration: song.duration,
+            cover: cover.exists().then_some(cover),
+        }
+    }
+
+    /// Let the player fetch songs on its own (from the device, else the
+    /// server) and tell the lock screen what plays, so the queue goes on
+    /// while the app sleeps in the background.
+    fn setup_player(&mut self, ctx: &egui::Context) {
+        let Some(client) = self.client.clone() else {
+            return;
+        };
+        let offline = self.offline.clone();
+        let source: player::Source = Arc::new(move |id: &str| {
+            let download = Download::new();
+            let (id, into, client, file) = (id.to_owned(), download.clone(), client.clone(), offline.file(id));
+            std::thread::spawn(move || match file.map(std::fs::read) {
+                Some(Ok(bytes)) => {
+                    into.set_total(bytes.len() as u64);
+                    into.push(&bytes);
+                    into.finish(None);
+                }
+                _ => client.stream_into(&id, &into),
+            });
+            download
+        });
+        let repaint = ctx.clone();
+        let notify: player::Notify = Arc::new(move |item: Option<&Item>, elapsed: u64, playing: bool| {
+            #[cfg(target_os = "ios")]
+            match item {
+                Some(item) => {
+                    let cover = item.cover.as_ref().and_then(|path| std::fs::read(path).ok()).filter(|bytes| !bytes.is_empty());
+                    now_playing::show(Some((&item.title, &item.artist, &item.album, item.duration)), elapsed, playing, cover.as_deref());
+                }
+                None => now_playing::show(None, 0, false, None),
+            }
+            let _ = (item, elapsed, playing);
+            repaint.request_repaint();
+        });
+        self.player.setup(source, notify);
+        #[cfg(target_os = "ios")]
+        {
+            let handle = self.player.handle();
+            now_playing::install(move |remote| {
+                use player::Command;
+                handle.send(match remote {
+                    now_playing::Remote::Play => Command::SetPaused(false),
+                    now_playing::Remote::Pause => Command::SetPaused(true),
+                    now_playing::Remote::Toggle => Command::Toggle,
+                    now_playing::Remote::Next => Command::Next,
+                    now_playing::Remote::Previous => Command::Previous,
+                    now_playing::Remote::Seek(seconds) => Command::Seek(seconds.max(0.0) as u64),
+                });
+            });
+        }
+    }
+
+    /// Keep the player's list of what comes next in step with the queue, and
+    /// catch up when the player moved on by itself (in the background).
+    fn sync_player(&mut self) {
+        // While the app starts a song of its own, the player still names the old one.
+        if let Some(id) = self.player.current().filter(|_| !self.stream_pending) {
+            if self.now_playing.as_ref().is_some_and(|now| now.id != id) {
+                if let Some(song) = self.queue.iter().find(|song| song.id == id).cloned() {
+                    self.now_playing = Some(song);
+                    self.stream_pending = false;
+                    self.announced = None;
+                    self.scrobbled = None;
+                }
+            }
+        }
+        let next: Vec<Song> = match self.queue_position() {
+            Some(position) => self.queue[position + 1..].iter().take(100).cloned().collect(),
+            None => Vec::new(),
+        };
+        let key: Vec<&str> = next.iter().map(|song| song.id.as_str()).collect();
+        let key = key.join(",");
+        if key != self.upcoming_sent {
+            self.upcoming_sent = key;
+            let items = next.iter().map(|song| self.item_of(song)).collect();
+            self.player.upcoming(items);
         }
     }
 
@@ -5485,7 +5518,6 @@ impl eframe::App for App {
             self.start_when_ready();
             ctx.request_repaint_after(std::time::Duration::from_millis(100));
         }
-        let before = self.playback;
         self.playback = Playback::of(&self.player, self.stream_pending);
         // Plays count on the server: "now playing" when a song starts, a play
         // once half of it (or four minutes) was heard, as Last.fm counts.
@@ -5510,22 +5542,9 @@ impl eframe::App for App {
                 }
             }
         }
-        // Half a minute before the end, the next track is fetched so it starts without a gap.
-        if self.playback.playing {
-            if let (Some(now), Some(position)) = (self.now_playing.as_ref(), self.queue_position()) {
-                if now.duration.saturating_sub(self.playback.elapsed) <= 30 {
-                    if let Some(next) = self.queue.get(position + 1).cloned() {
-                        self.prefetch(ctx, &next);
-                    }
-                }
-            }
-        }
-        // The track ran out on its own: carry on with the queue.
-        if before.active && !self.playback.active && !self.stream_pending && self.now_playing.is_some() {
-            self.skip(ctx, 1);
-        }
-        #[cfg(target_os = "ios")]
-        self.sync_now_playing(ctx);
+        // The player moves through the queue itself (also in the background);
+        // it only needs to know what comes next.
+        self.sync_player();
         self.draw(ctx);
         #[cfg(target_os = "android")]
         sync_soft_keyboard(ctx);
