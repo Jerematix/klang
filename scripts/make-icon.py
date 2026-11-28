@@ -1,15 +1,22 @@
 #!/usr/bin/env python3
 """Draws klang's app icon (the struck-note bars on the accent tile) as
-assets/icon/klang.png and, on macOS, assets/icon/klang.icns. Needs Pillow."""
+assets/icon/klang.png and, on macOS, assets/icon/klang.icns, and the Android
+TV banner (the icon and the wordmark on the app's dark ground, 320x180) as
+assets/android-res/drawable-xhdpi/tv_banner.png. Needs Pillow."""
 import os
 import subprocess
 import tempfile
 
-from PIL import Image, ImageDraw, ImageFilter
+from PIL import Image, ImageDraw, ImageFilter, ImageFont
 
 ACCENT = (255, 140, 90)
 INK = (14, 13, 16)
-ROOT = os.path.join(os.path.dirname(__file__), "..", "assets", "icon")
+ASSETS = os.path.join(os.path.dirname(__file__), "..", "assets")
+ROOT = os.path.join(ASSETS, "icon")
+# The app's panel colour and primary text (src/lib.rs: PANEL, BG, TEXT).
+PANEL = (12, 11, 14)
+GROUND = (24, 23, 28)
+TEXT = (245, 242, 240)
 
 
 def draw(size):
@@ -44,7 +51,36 @@ def draw(size):
     return image.resize((size, size), Image.LANCZOS)
 
 
+def banner(width=320, height=180):
+    """The TV launcher's banner: the icon tile on the left, "klang" beside it,
+    on the dark ground with a faint accent glow behind the tile."""
+    scale = 4
+    w, h = width * scale, height * scale
+    image = Image.new("RGBA", (w, h), PANEL + (255,))
+    ground = Image.linear_gradient("L").rotate(90).resize((w, h))
+    image = Image.composite(Image.new("RGBA", (w, h), GROUND + (255,)), image, ground)
+    side = round(h * 0.62)
+    left = round(w * 0.1)
+    top = (h - side) // 2
+    glow = Image.new("RGBA", (w, h), (0, 0, 0, 0))
+    ImageDraw.Draw(glow).ellipse(
+        (left - side * 0.3, top - side * 0.3, left + side * 1.3, top + side * 1.3), fill=ACCENT + (60,)
+    )
+    image.alpha_composite(glow.filter(ImageFilter.GaussianBlur(side * 0.3)))
+    # The icon already carries its own margin and shadow.
+    tile = draw(side)
+    image.alpha_composite(tile, (left, top))
+    font = ImageFont.truetype(os.path.join(ASSETS, "fonts", "Inter-600.ttf"), round(h * 0.3))
+    ink = ImageDraw.Draw(image)
+    x = left + side + round(w * 0.03)
+    ink.text((x, h / 2), "klang", font=font, fill=TEXT + (255,), anchor="lm")
+    return image.resize((width, height), Image.LANCZOS).convert("RGB")
+
+
 def main():
+    res = os.path.join(ASSETS, "android-res", "drawable-xhdpi")
+    os.makedirs(res, exist_ok=True)
+    banner().save(os.path.join(res, "tv_banner.png"))
     os.makedirs(ROOT, exist_ok=True)
     draw(1024).save(os.path.join(ROOT, "klang.png"))
     draw(256).save(os.path.join(ROOT, "klang-256.png"))
