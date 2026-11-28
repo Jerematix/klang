@@ -1,0 +1,94 @@
+# =====================================================================
+#  klang.yaml: Home Assistant package for "send to Echo" in the klang apps
+#
+#  Prerequisite: the Alexa Media Player integration (HACS,
+#  https://github.com/alandtse/alexa_media_player), logged in to the
+#  Amazon account your Echos and your klang skill belong to.
+#
+#  Install: copy this file to <config>/packages/klang.yaml, make sure
+#  configuration.yaml has
+#      homeassistant:
+#        packages: !include_dir_named packages
+#  add a long random webhook id to secrets.yaml
+#      klang_webhook_id: <openssl rand -hex 24>
+#  and restart Home Assistant. Put the same id into klang's .env as
+#  HA_WEBHOOK_ID, and HA's address as HA_WEBHOOK_URL.
+#
+#  How it works: the app calls klang-server's /klang-echo/play. klang-server
+#  keeps the songs as the pending queue and calls this webhook with
+#      {"device": "<echo>", "queued": true}
+#  This automation then makes that Echo hear "öffne klang" (a text
+#  command through Alexa Media Player); the skill starts, sees the
+#  pending queue and plays it. Control from the app arrives as
+#      {"device": "<echo>", "action": "pause|resume|next|previous|volume",
+#       "volume": 0..1}
+#
+#  device: the media_player entity (media_player.kitchen_echo), its object
+#  id (kitchen_echo, what ECHOS in .env uses) or the Echo's name. Unknown
+#  or missing: FALLBACK_ECHO below.
+#
+#  If your skill's invocation name is not "klang", or your Echo speaks
+#  English, change "öffne klang" to the phrase that opens your skill
+#  (e.g. "open klang").
+#
+#  local_only is off so that klang-server may call from another machine
+#  or container network; the webhook id is the secret. Do not expose Home
+#  Assistant to the internet for this, klang-server only needs to reach it.
+# =====================================================================
+
+automation:
+  - id: klang_echo
+    alias: "klang · Echo"
+    mode: queued
+    max: 5
+    triggers:
+      - trigger: webhook
+        webhook_id: !secret klang_webhook_id
+        allowed_methods:
+          - POST
+        local_only: false
+    variables:
+      fallback_echo: media_player.living_room_echo  # FALLBACK_ECHO: change to one of yours
+      open_phrase: "öffne klang"
+      wanted: "{{ (trigger.json.device | default('', true) | string | lower).strip() }}"
+      action: "{{ trigger.json.action | default('', true) }}"
+      echo: >-
+        {% set ns = namespace(e=fallback_echo) %}
+        {% for s in states.media_player
+           if s.entity_id in integration_entities('alexa_media') %}
+          {% if wanted in [s.entity_id, s.object_id, s.name | lower] %}
+            {% set ns.e = s.entity_id %}
+          {% endif %}
+        {% endfor %}
+        {{ ns.e }}
+    actions:
+      - choose:
+          - conditions: "{{ action == 'pause' }}"
+            sequence:
+              - action: media_player.media_pause
+                target: { entity_id: "{{ echo }}" }
+          - conditions: "{{ action == 'resume' }}"
+            sequence:
+              - action: media_player.media_play
+                target: { entity_id: "{{ echo }}" }
+          - conditions: "{{ action == 'next' }}"
+            sequence:
+              - action: media_player.media_next_track
+                target: { entity_id: "{{ echo }}" }
+          - conditions: "{{ action == 'previous' }}"
+            sequence:
+              - action: media_player.media_previous_track
+                target: { entity_id: "{{ echo }}" }
+          - conditions: "{{ action == 'volume' }}"
+            sequence:
+              - action: media_player.volume_set
+                target: { entity_id: "{{ echo }}" }
+                data:
+                  volume_level: "{{ trigger.json.volume | float(0.3) }}"
+          - conditions: "{{ trigger.json.queued | default(false, true) }}"
+            sequence:
+              - action: media_player.play_media
+                target: { entity_id: "{{ echo }}" }
+                data:
+                  media_content_type: custom
+                  media_content_id: "{{ open_phrase }}"

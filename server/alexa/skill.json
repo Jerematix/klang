@@ -1,0 +1,52 @@
+{
+  "manifest": {
+    "publishingInformation": {
+      "locales": {
+        "de-DE": {
+          "name": "klang",
+          "summary": "Spielt die eigene Navidrome-Musikbibliothek.",
+          "description": "Privater Skill: spielt Künstler, Alben, Lieder und Playlists aus dem eigenen klang-Server auf der Echo.",
+          "examplePhrases": [
+            "Alexa, öffne klang",
+            "Alexa, sag klang spiele Musik von Daft Punk",
+            "Alexa, sag klang spiele zufällige Musik"
+          ],
+          "keywords": ["musik", "navidrome"]
+        },
+        "en-US": {
+          "name": "klang",
+          "summary": "Plays your own Navidrome music library.",
+          "description": "Private skill: plays artists, albums, songs and playlists from your own klang server on your Echo.",
+          "examplePhrases": [
+            "Alexa, open klang",
+            "Alexa, ask klang to play music by Daft Punk",
+            "Alexa, ask klang to play random music"
+          ],
+          "keywords": ["music", "navidrome"]
+        }
+      },
+      "isAvailableWorldwide": false,
+      "distributionCountries": ["DE"],
+      "testingInstructions": "Private skill for a self-hosted music server.",
+      "category": "MUSIC_AND_AUDIO_ACCESSORIES"
+    },
+    "apis": {
+      "custom": {
+        "endpoint": {
+          "uri": "https://music.example.com/k/<ALEXA_PATH_TOKEN>/alexa",
+          "sslCertificateType": "Trusted"
+        },
+        "interfaces": [{ "type": "AUDIO_PLAYER" }]
+      }
+    },
+    "manifestVersion": "1.0",
+    "privacyAndCompliance": {
+      "allowsPurchases": false,
+      "usesPersonalInfo": false,
+      "isChildDirected": false,
+      "isExportCompliant": true,
+      "containsAds": false,
+      "locales": { "de-DE": {}, "en-US": {} }
+    }
+  }
+}

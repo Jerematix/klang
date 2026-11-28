@@ -1,0 +1,211 @@
+{
+  "interactionModel": {
+    "languageModel": {
+      "invocationName": "klang",
+      "intents": [
+        {
+          "name": "PlayArtistIntent",
+          "slots": [
+            {
+              "name": "query",
+              "type": "AMAZON.SearchQuery"
+            }
+          ],
+          "samples": [
+            "spiele den künstler {query}",
+            "spiel den künstler {query}",
+            "spiele musik von {query}",
+            "spiel musik von {query}",
+            "spiele lieder von {query}",
+            "spiel lieder von {query}",
+            "spiele songs von {query}",
+            "spiel was von {query}",
+            "spiele etwas von {query}",
+            "spiele die band {query}",
+            "spiel die band {query}",
+            "spiele den interpreten {query}",
+            "ich möchte musik von {query} hören",
+            "ich will was von {query} hören",
+            "spiele alles von {query}",
+            "spiel alles von {query}",
+            "spiele die lieder von {query}",
+            "spiel mir was von {query}"
+          ]
+        },
+        {
+          "name": "PlayAlbumIntent",
+          "slots": [
+            {
+              "name": "query",
+              "type": "AMAZON.SearchQuery"
+            }
+          ],
+          "samples": [
+            "spiele das album {query}",
+            "spiel das album {query}",
+            "spiele album {query}",
+            "spiel album {query}",
+            "spiele die platte {query}",
+            "ich möchte das album {query} hören",
+            "leg das album {query} auf",
+            "spiel mir das album {query}",
+            "spiele die scheibe {query}"
+          ]
+        },
+        {
+          "name": "PlaySongIntent",
+          "slots": [
+            {
+              "name": "query",
+              "type": "AMAZON.SearchQuery"
+            }
+          ],
+          "samples": [
+            "spiele das lied {query}",
+            "spiel das lied {query}",
+            "spiele den song {query}",
+            "spiel den song {query}",
+            "spiele den titel {query}",
+            "spiel den titel {query}",
+            "spiele das stück {query}",
+            "ich möchte das lied {query} hören",
+            "spiele das lied {query} ab",
+            "spiel mir das lied {query}",
+            "spiele den track {query}",
+            "spiel den track {query}"
+          ]
+        },
+        {
+          "name": "PlayPlaylistIntent",
+          "slots": [
+            {
+              "name": "query",
+              "type": "AMAZON.SearchQuery"
+            }
+          ],
+          "samples": [
+            "spiele die playlist {query}",
+            "spiel die playlist {query}",
+            "spiele playlist {query}",
+            "spiel playlist {query}",
+            "spiele meine playlist {query}",
+            "spiel meine playlist {query}",
+            "spiele die wiedergabeliste {query}",
+            "starte die playlist {query}"
+          ]
+        },
+        {
+          "name": "PlayIntent",
+          "slots": [
+            {
+              "name": "query",
+              "type": "AMAZON.SearchQuery"
+            }
+          ],
+          "samples": [
+            "spiele {query}",
+            "spiel {query}",
+            "ich möchte {query} hören",
+            "ich will {query} hören",
+            "leg {query} auf",
+            "spiele mal {query}",
+            "spiele bitte {query}",
+            "spiel bitte {query}",
+            "spiel mir {query}",
+            "spiele mir {query}",
+            "kannst du {query} spielen",
+            "spiel mal {query}",
+            "spiele {query} ab",
+            "spiel {query} ab",
+            "mach {query} an",
+            "{query} abspielen"
+          ]
+        },
+        {
+          "name": "ShuffleLibraryIntent",
+          "slots": [],
+          "samples": [
+            "spiele zufällige musik",
+            "spiel zufällige musik",
+            "spiele irgendwas",
+            "spiel irgendwas",
+            "spiele meine musik",
+            "spiel meine musik",
+            "mische meine bibliothek",
+            "zufallswiedergabe",
+            "alles zufällig",
+            "spiele meine bibliothek",
+            "überrasch mich",
+            "shuffle"
+          ]
+        },
+        {
+          "name": "AMAZON.PauseIntent",
+          "samples": []
+        },
+        {
+          "name": "AMAZON.ResumeIntent",
+          "samples": []
+        },
+        {
+          "name": "AMAZON.NextIntent",
+          "samples": []
+        },
+        {
+          "name": "AMAZON.PreviousIntent",
+          "samples": []
+        },
+        {
+          "name": "AMAZON.StopIntent",
+          "samples": []
+        },
+        {
+          "name": "AMAZON.CancelIntent",
+          "samples": []
+        },
+        {
+          "name": "AMAZON.HelpIntent",
+          "samples": []
+        },
+        {
+          "name": "AMAZON.FallbackIntent",
+          "samples": []
+        },
+        {
+          "name": "AMAZON.NavigateHomeIntent",
+          "samples": []
+        },
+        {
+          "name": "AMAZON.StartOverIntent",
+          "samples": []
+        },
+        {
+          "name": "AMAZON.RepeatIntent",
+          "samples": []
+        },
+        {
+          "name": "AMAZON.ShuffleOnIntent",
+          "samples": []
+        },
+        {
+          "name": "AMAZON.ShuffleOffIntent",
+          "samples": []
+        },
+        {
+          "name": "AMAZON.LoopOnIntent",
+          "samples": []
+        },
+        {
+          "name": "AMAZON.LoopOffIntent",
+          "samples": []
+        }
+      ],
+      "types": []
+    },
+    "modelConfiguration": {
+      "fallbackIntentSensitivity": {
+        "level": "LOW"
+      }
+    }
+  }
+}
