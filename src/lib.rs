@@ -3471,8 +3471,11 @@ impl App {
             .show(ctx, |ui| {
                 let response = ui.allocate_rect(rect, egui::Sense::click());
                 let p = ui.painter();
-                p.rect_filled(rect, 0.0, accent_tint(if response.hovered() { 0.32 } else { 0.24 }).lerp_to_gamma(PANEL, 0.35));
-                p.hline(rect.x_range(), rect.bottom() - 0.5, stroke(1.0, ACCENT.gamma_multiply(0.5)));
+                // See-through: the page stays visible behind it.
+                let alpha = if response.hovered() { 150 } else { 115 };
+                p.rect_filled(rect, 0.0, egui::Color32::from_rgba_unmultiplied(PANEL.r(), PANEL.g(), PANEL.b(), alpha));
+                p.rect_filled(rect, 0.0, egui::Color32::from_rgba_unmultiplied(ACCENT.r(), ACCENT.g(), ACCENT.b(), 22));
+                p.hline(rect.x_range(), rect.bottom() - 0.5, stroke(1.0, ACCENT.gamma_multiply(0.35)));
                 let text = i18n::playing_on(&speaker.name);
                 let name = text_line(ui, &text, rect.width() - 64.0, strong(TEXT_SMALL), TEXT, egui::Align::Min);
                 let total = ICON * 0.8 + SPACE_S + name.size().x;
@@ -4394,9 +4397,11 @@ impl App {
     /// Send the queue from the current song on to `speaker`; this device goes quiet.
     fn cast_to(&mut self, speaker: &Speaker) {
         let position = self.queue_position();
-        let ids: Vec<String> = match position {
-            Some(position) => self.queue[position..].iter().map(|song| song.id.clone()).collect(),
-            None => self.queue.iter().map(|song| song.id.clone()).collect(),
+        let ids: Vec<String> = match (position, &self.now_playing) {
+            (Some(position), _) => self.queue[position..].iter().map(|song| song.id.clone()).collect(),
+            // A song the app follows from a speaker, not in its own queue: that song moves.
+            (None, Some(song)) => vec![song.id.clone()],
+            (None, None) => self.queue.iter().map(|song| song.id.clone()).collect(),
         };
         if ids.is_empty() {
             self.notice = Some(t(Key::PlaySomethingFirst).into());
