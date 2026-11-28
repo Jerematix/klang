@@ -109,6 +109,44 @@ pub struct Song {
     pub artist_id: String,
 }
 
+/// A song's words: timed lines when there are, else plain ones.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct Lyrics {
+    /// (milliseconds from the start, line), in order.
+    pub synced: Vec<(u64, String)>,
+    pub plain: Vec<String>,
+    /// "Navidrome" or "LRCLIB".
+    pub source: String,
+}
+
+impl Lyrics {
+    pub fn is_empty(&self) -> bool {
+        self.synced.is_empty() && self.plain.is_empty()
+    }
+}
+
+/// "[01:23.45] words" lines into (ms, words).
+fn parse_lrc(text: &str) -> Vec<(u64, String)> {
+    let mut lines = Vec::new();
+    for raw in text.lines() {
+        let mut rest = raw.trim();
+        let mut stamps = Vec::new();
+        while let Some(stripped) = rest.strip_prefix('[') {
+            let Some(end) = stripped.find(']') else { break };
+            let stamp = &stripped[..end];
+            rest = stripped[end + 1..].trim_start();
+            let Some((minutes, seconds)) = stamp.split_once(':') else { continue };
+            let (Ok(minutes), Ok(seconds)) = (minutes.parse::<u64>(), seconds.parse::<f64>()) else { continue };
+            stamps.push(minutes * 60_000 + (seconds * 1000.0) as u64);
+        }
+        for stamp in stamps {
+            lines.push((stamp, rest.to_owned()));
+        }
+    }
+    lines.sort_by_key(|(at, _)| *at);
+    lines
+}
+
 /// A track from the streaming catalogue, maybe not in the library yet.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct CatalogueTrack {
@@ -736,6 +774,64 @@ impl Client {
             albums,
             name,
         })
+    }
+
+    /// A song's words: the server's own (from the file or an .lrc beside it)
+    /// first, else LRCLIB's, timed where possible. Empty when nobody has any.
+    pub fn lyrics(&self, song: &Song) -> Result<Lyrics, String> {
+        let mut plain_only: Option<Lyrics> = None;
+        if let Ok(root) = self.request("getLyricsBySongId", &[("id", song.id.clone())]) {
+            for entry in root.pointer("/lyricsList/structuredLyrics").and_then(|v| v.as_array()).into_iter().flatten() {
+                let lines: Vec<(u64, String)> = entry
+                    .get("line")
+                    .and_then(|v| v.as_array())
+                    .into_iter()
+                    .flatten()
+                    .map(|line| (number(line.get("start")), text(line.get("value"))))
+                    .collect();
+                if lines.is_empty() {
+                    continue;
+                }
+                if entry.get("synced").and_then(|v| v.as_bool()).unwrap_or(false) {
+                    return Ok(Lyrics { synced: lines, plain: Vec::new(), source: "Navidrome".into() });
+                }
+                plain_only.get_or_insert(Lyrics { synced: Vec::new(), plain: lines.into_iter().map(|(_, line)| line).collect(), source: "Navidrome".into() });
+            }
+        }
+        // LRCLIB: the exact match first, then a search by artist and title.
+        let artist = first_artist(&song.artist);
+        let get = format!(
+            "https://lrclib.net/api/get?artist_name={}&track_name={}&album_name={}&duration={}",
+            urlencode(&artist),
+            urlencode(&song.title),
+            urlencode(&song.album),
+            song.duration
+        );
+        let mut hit: Option<Value> = self.external(&get).ok().and_then(|bytes| serde_json::from_slice(&bytes).ok());
+        if hit.as_ref().is_none_or(|h| h.get("id").is_none()) {
+            let search = format!(
+                "https://lrclib.net/api/search?artist_name={}&track_name={}",
+                urlencode(&artist),
+                urlencode(&bare_title(&song.title))
+            );
+            let found: Vec<Value> = self.external(&search).ok().and_then(|bytes| serde_json::from_slice(&bytes).ok()).unwrap_or_default();
+            // The one closest in length, within ten seconds; timed ones preferred.
+            hit = found
+                .into_iter()
+                .filter(|h| (h.get("duration").and_then(|d| d.as_f64()).unwrap_or(0.0) - song.duration as f64).abs() <= 10.0 || song.duration == 0)
+                .max_by_key(|h| h.get("syncedLyrics").and_then(|v| v.as_str()).is_some_and(|v| !v.is_empty()) as u8);
+        }
+        if let Some(hit) = hit {
+            let synced = parse_lrc(&text(hit.get("syncedLyrics")));
+            if !synced.is_empty() {
+                return Ok(Lyrics { synced, plain: Vec::new(), source: "LRCLIB".into() });
+            }
+            let plain: Vec<String> = text(hit.get("plainLyrics")).lines().map(str::to_owned).collect();
+            if plain_only.is_none() && !plain.is_empty() {
+                plain_only = Some(Lyrics { synced: Vec::new(), plain, source: "LRCLIB".into() });
+            }
+        }
+        Ok(plain_only.unwrap_or_default())
     }
 
     /// The catalogue page of an artist known by name (the library's own

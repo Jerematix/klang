@@ -26,7 +26,7 @@ use std::sync::Arc;
 
 use api::{
     format_duration, same_release, wish_key, Album, Artist, CatalogueAlbumPage, CatalogueArtist, CatalogueArtistPage, CatalogueHit,
-    CatalogueTrack, Client, Header,
+    CatalogueTrack, Client, Header, Lyrics,
     Playlist, Recent, Request, SearchHit, Settings, Song,
 };
 use player::{Download, Item, Player};
@@ -265,6 +265,8 @@ enum Icon {
     Download,
     /// Lines with a note: the queue.
     Queue,
+    /// A speech bubble with lines: the song's words.
+    Lyrics,
     /// A speaker with waves into a box: play on another device.
     Cast,
     Back,
@@ -379,6 +381,16 @@ fn paint_icon(p: &egui::Painter, icon: Icon, center: egui::Pos2, size: f32, colo
             line(at(0.0, -0.42), at(0.0, 0.12), s);
             p.add(egui::Shape::line(vec![at(-0.24, -0.08), at(0.0, 0.16), at(0.24, -0.08)], s));
             p.add(egui::Shape::line(vec![at(-0.4, 0.18), at(-0.4, 0.4), at(0.4, 0.4), at(0.4, 0.18)], s));
+        }
+        Icon::Lyrics => {
+            // A rounded bubble with a tail and three lines of text.
+            let s = egui::Stroke::new(0.085 * size, color);
+            let bubble = egui::Rect::from_min_max(at(-0.42, -0.36), at(0.42, 0.24));
+            p.rect_stroke(bubble, egui::CornerRadius::same((0.14 * size) as u8), s, egui::StrokeKind::Middle);
+            p.add(egui::Shape::line(vec![at(-0.2, 0.24), at(-0.3, 0.42), at(0.0, 0.24)], s));
+            for (dy, half) in [(-0.17, 0.24), (-0.05, 0.24), (0.07, 0.14)] {
+                line(at(-0.24, dy), at(-0.24 + 2.0 * half, dy), egui::Stroke::new(0.07 * size, color));
+            }
         }
         Icon::Queue => {
             for dy in [-0.3, -0.08, 0.14] {
@@ -1321,6 +1333,8 @@ enum View {
     Playlists,
     Search,
     Favorites,
+    /// The playing song's words, timed lines following the music.
+    Lyrics,
     /// Songs kept on the device, to play offline.
     Downloads,
     Queue,
@@ -1343,6 +1357,8 @@ enum Msg {
     CatalogueAlbumPage(u64, Result<CatalogueAlbumPage, String>),
     /// The library's songs by this artist, to mark what is already here.
     LibraryOf(Vec<Song>),
+    /// A song's words (or none), by song id.
+    Lyrics(String, Lyrics),
     /// A wished song arrived on the server and was asked to play then.
     Arrived(Option<Song>),
     Artists(Vec<Artist>),
@@ -1395,6 +1411,7 @@ struct Playback {
     playing: bool,
     /// Seconds into the current track.
     elapsed: u64,
+    position_ms: u64,
 }
 
 impl Playback {
@@ -1405,6 +1422,7 @@ impl Playback {
             active: state.active,
             playing: state.active && !state.paused,
             elapsed: state.elapsed,
+            position_ms: state.position_ms,
         }
     }
 }
@@ -1820,6 +1838,10 @@ struct App {
     /// The mini player and the big cover, as drawn last frame: they take swipes.
     mini_rect: Option<egui::Rect>,
     cover_rect: Option<egui::Rect>,
+    /// The words of the song with this id, once asked for.
+    lyrics: Option<(String, Option<Lyrics>)>,
+    /// The timed line shown last, to scroll only when it changes.
+    lyric_line: Option<usize>,
     view: View,
     artists: Vec<Artist>,
     albums: Vec<Album>,
@@ -1969,6 +1991,8 @@ impl App {
             swipe_last: None,
             mini_rect: None,
             cover_rect: None,
+            lyrics: None,
+            lyric_line: None,
             settings,
             client: None,
             view: View::Albums,
@@ -2570,6 +2594,102 @@ impl App {
         }
     }
 
+    /// Load the words of the playing song once, from disk when they were
+    /// fetched before (also "there are none", for a week).
+    fn ensure_lyrics(&mut self, ctx: &egui::Context) {
+        let Some(song) = self.now_playing.clone() else { return };
+        if self.lyrics.as_ref().is_some_and(|(id, _)| *id == song.id) {
+            return;
+        }
+        self.lyrics = Some((song.id.clone(), None));
+        self.lyric_line = None;
+        let cached = picture_cache_path(&self.settings.base, &format!("lyrics:{}", song.id));
+        self.spawn(ctx, move |client| {
+            if let Ok(meta) = std::fs::metadata(&cached) {
+                let fresh = meta.modified().ok().and_then(|at| at.elapsed().ok()).is_some_and(|age| age.as_secs() < 7 * 24 * 3600);
+                if let Some(words) = std::fs::read(&cached).ok().and_then(|raw| serde_json::from_slice::<Lyrics>(&raw).ok()) {
+                    if !words.is_empty() || fresh {
+                        return Msg::Lyrics(song.id.clone(), words);
+                    }
+                }
+            }
+            match client.lyrics(&song) {
+                Ok(words) => {
+                    if let Some(dir) = cached.parent() {
+                        let _ = std::fs::create_dir_all(dir);
+                    }
+                    if let Ok(raw) = serde_json::to_vec(&words) {
+                        let _ = std::fs::write(&cached, raw);
+                    }
+                    Msg::Lyrics(song.id.clone(), words)
+                }
+                Err(_) => Msg::Lyrics(song.id.clone(), Lyrics::default()),
+            }
+        });
+    }
+
+    /// The playing song's words. Timed ones follow the music: the line being
+    /// sung is large and bright and stays in the middle; a tap on a line jumps
+    /// there.
+    fn lyrics_view(&mut self, ctx: &egui::Context, ui: &mut egui::Ui) {
+        let Some(song) = self.now_playing.clone() else {
+            empty_state(ui, Icon::Lyrics, "Nichts läuft", "Spiel einen Song, dann steht hier sein Text.");
+            return;
+        };
+        self.ensure_lyrics(ctx);
+        view_heading(ui, &song.title, None);
+        ui.add(egui::Label::new(egui::RichText::new(&song.artist).size(TEXT_BODY).color(TEXT_WEAK)));
+        ui.add_space(SPACE_XL);
+        let words = match self.lyrics.as_ref().and_then(|(_, words)| words.clone()) {
+            None => {
+                loading_state(ui, "Songtext wird gesucht…");
+                return;
+            }
+            Some(words) if words.is_empty() => {
+                empty_state(ui, Icon::Lyrics, "Kein Songtext gefunden", "Weder dein Server noch LRCLIB kennen den Text zu diesem Song.");
+                return;
+            }
+            Some(words) => words,
+        };
+        let width = ui.available_width().min(640.0);
+        if words.synced.is_empty() {
+            for line in &words.plain {
+                if line.trim().is_empty() {
+                    ui.add_space(SPACE_M);
+                } else {
+                    ui.add(egui::Label::new(egui::RichText::new(line).size(TEXT_BODY + 3.0).color(TEXT)).wrap());
+                }
+            }
+        } else {
+            // A little ahead, so the line lights up as it starts.
+            let now = self.playback.position_ms + 250;
+            let current = words.synced.iter().rposition(|(at, _)| *at <= now);
+            for (index, (at, line)) in words.synced.iter().enumerate() {
+                let is_current = Some(index) == current;
+                let past = current.is_some_and(|c| index < c);
+                let color = if is_current { TEXT } else if past { TEXT_WEAK.gamma_multiply(0.7) } else { TEXT_WEAK };
+                let size = if is_current { TEXT_HEADING - 2.0 } else { TEXT_BODY + 4.0 };
+                let text = if line.trim().is_empty() { "♪".to_owned() } else { line.clone() };
+                let mut job = egui::text::LayoutJob::simple(text, strong(size), color, width);
+                job.wrap.max_rows = 4;
+                let response = ui.add(egui::Label::new(job).sense(egui::Sense::click()));
+                if response.clicked() {
+                    self.player.seek(at / 1000);
+                }
+                if is_current && self.lyric_line != current {
+                    response.scroll_to_me(Some(egui::Align::Center));
+                }
+                ui.add_space(SPACE_S);
+            }
+            self.lyric_line = current;
+            if self.playback.playing {
+                ctx.request_repaint_after(std::time::Duration::from_millis(100));
+            }
+        }
+        ui.add_space(SPACE_XL);
+        ui.add(egui::Label::new(egui::RichText::new(format!("Songtext: {}", words.source)).size(TEXT_SMALL).color(TEXT_WEAK)));
+    }
+
     fn downloads_view(&mut self, ctx: &egui::Context, ui: &mut egui::Ui) {
         let songs = self.offline.songs();
         view_heading(ui, "Auf diesem Gerät", Some(songs.len().to_string()));
@@ -2973,6 +3093,7 @@ impl App {
             View::Search => "search".to_owned(),
             View::Favorites => "favorites".to_owned(),
             View::Downloads => "downloads".to_owned(),
+            View::Lyrics => "lyrics".to_owned(),
             View::CatalogueArtist { id, .. } => format!("catalogue-artist:{id}"),
             View::CatalogueAlbum { id, .. } => format!("catalogue-album:{id}"),
             View::Queue => "queue".to_owned(),
@@ -3055,6 +3176,12 @@ impl App {
                     self.play_from(ctx, std::slice::from_ref(&song), 0);
                 }
                 Msg::Arrived(None) => {}
+                Msg::Lyrics(id, words) => {
+                    if self.lyrics.as_ref().is_some_and(|(asked, _)| *asked == id) {
+                        self.lyrics = Some((id, Some(words)));
+                        self.lyric_line = None;
+                    }
+                }
                 Msg::Catalogue(query, hit) => {
                     if query == self.search.trim() {
                         self.catalogue = Some(hit);
@@ -3532,7 +3659,11 @@ impl App {
             if icon_button(ui, Icon::Queue, "Warteschlange").clicked() {
                 self.navigate(ctx, View::Queue);
             }
-            ui.add_space(side - CONTROL * 2.0 - SPACE_S);
+            ui.add_space((side - CONTROL * 3.0 - SPACE_S * 2.0) / 2.0);
+            if icon_button(ui, Icon::Lyrics, "Songtext").clicked() {
+                self.navigate(ctx, View::Lyrics);
+            }
+            ui.add_space((side - CONTROL * 3.0 - SPACE_S * 2.0) / 2.0);
             let cast = icon_button(ui, Icon::Cast, "Auf Lautsprecher abspielen");
             if cast.clicked() {
                 self.speakers_open = !self.speakers_open;
@@ -3985,6 +4116,18 @@ impl App {
         if self.speakers_open {
             self.speaker_picker(ctx, cast.rect);
         }
+        let reading = matches!(self.view, View::Lyrics);
+        let words = icon_button(ui, Icon::Lyrics, "Songtext");
+        if reading {
+            ui.painter().circle_filled(words.rect.center_bottom() + egui::vec2(0.0, 1.0), 2.0, ACCENT);
+        }
+        if words.clicked() {
+            if reading {
+                self.travel(ctx, -1);
+            } else {
+                self.navigate(ctx, View::Lyrics);
+            }
+        }
         let open = matches!(self.view, View::Queue);
         let response = icon_button(ui, Icon::Queue, "Warteschlange");
         if open {
@@ -4372,6 +4515,7 @@ impl App {
             }
             View::Search => self.search_view(ctx, ui),
             View::Downloads => self.downloads_view(ctx, ui),
+            View::Lyrics => self.lyrics_view(ctx, ui),
             View::CatalogueArtist { .. } => self.catalogue_artist_view(ctx, ui),
             View::CatalogueAlbum { .. } => self.catalogue_album_view(ctx, ui),
             View::Queue => self.queue_view(ctx, ui),
@@ -4616,7 +4760,9 @@ impl App {
             return;
         }
         ui.add_space(SPACE_XL);
-        ui.horizontal(|ui| {
+        // Wrapped: on a narrow phone the note goes under the heading instead
+        // of making the whole column wider than the screen.
+        ui.horizontal_wrapped(|ui| {
             section_heading(ui, "Im Katalog");
             ui.add(egui::Label::new(
                 egui::RichText::new("noch nicht auf deinem Server · auf Wunsch geladen")

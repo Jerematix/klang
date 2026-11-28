@@ -225,6 +225,8 @@ impl Shot {
             swipe_last: None,
             mini_rect: None,
             cover_rect: None,
+            lyrics: None,
+            lyric_line: None,
             offline: crate::offline::Offline::open(std::env::temp_dir().join(format!("klang-offline-test-{}", std::process::id()))),
             view: View::Albums,
             artists: Vec::new(),

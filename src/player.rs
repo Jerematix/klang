@@ -169,6 +169,8 @@ pub struct PlayerState {
     pub loading: bool,
     /// Seconds into the current track.
     pub elapsed: u64,
+    /// The same in milliseconds, for timed lyrics.
+    pub position_ms: u64,
 }
 
 pub struct Player {
@@ -263,7 +265,8 @@ fn run(rx: Receiver<Command>, shared: Arc<Mutex<PlayerState>>, shared_current: A
     let mut told = std::time::Instant::now();
 
     loop {
-        let wait = if pending.is_some() { 100 } else { 250 };
+        // Ten times a second, so timed lyrics move with the music.
+        let wait = 100;
         let command = match rx.recv_timeout(Duration::from_millis(wait)) {
             Ok(command) => Some(command),
             Err(RecvTimeoutError::Timeout) => None,
@@ -357,7 +360,9 @@ fn run(rx: Receiver<Command>, shared: Arc<Mutex<PlayerState>>, shared_current: A
         }
         let mut state = shared.lock().unwrap();
         if state.active {
-            state.elapsed = sink.get_pos().as_secs();
+            let position = sink.get_pos();
+            state.elapsed = position.as_secs();
+            state.position_ms = position.as_millis() as u64;
             if told.elapsed() >= Duration::from_secs(5) {
                 told = std::time::Instant::now();
                 let (elapsed, playing) = (state.elapsed, !state.paused);
