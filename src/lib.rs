@@ -8,6 +8,8 @@
 //! never blocks.
 
 mod api;
+#[cfg(target_os = "ios")]
+mod native_text;
 mod player;
 mod speakers;
 
@@ -1505,26 +1507,53 @@ fn artist_row(ui: &mut egui::Ui, artist: &Artist, width: f32, picture: Option<eg
 }
 
 /// Text input of the login form; returns `true` when Enter was pressed in it.
+/// On the iPhone a native text field takes over while it is edited.
 fn login_input(ui: &mut egui::Ui, value: &mut String, secret: bool, hint: &str) -> bool {
     let width = ui.available_width();
-    let response = ui.add(
-        egui::TextEdit::singleline(value)
-            .password(secret)
-            // Faint, so an example never passes for something already filled in.
-            .hint_text(egui::RichText::new(hint).color(TEXT_WEAK.gamma_multiply(0.45)))
-            .desired_width(width)
-            .min_size(egui::vec2(width, CONTROL))
-            .margin(egui::Margin::symmetric(SPACE_M as i8, 9)),
-    );
-    let submitted = response.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-    paste_offer(ui, &response, value);
-    submitted
+    let id = ui.next_auto_id();
+    #[cfg(target_os = "ios")]
+    let native = native_text::editing(id);
+    #[cfg(not(target_os = "ios"))]
+    let native = false;
+    let mut blank = String::new();
+    let shown_hint = if native && !value.is_empty() { "" } else { hint };
+    let edit = egui::TextEdit::singleline(if native { &mut blank } else { &mut *value })
+        .id(id)
+        .password(secret)
+        // Faint, so an example never passes for something already filled in.
+        .hint_text(egui::RichText::new(shown_hint).color(TEXT_WEAK.gamma_multiply(0.45)))
+        .desired_width(width)
+        .min_size(egui::vec2(width, CONTROL))
+        .margin(egui::Margin::symmetric(SPACE_M as i8, 9))
+        .interactive(!cfg!(target_os = "ios"));
+    let response = ui.add(edit);
+    #[cfg(target_os = "ios")]
+    {
+        let tapped = ui.interact(response.rect, id.with("tap"), egui::Sense::click()).clicked();
+        let kind = if secret {
+            native_text::Kind::Password
+        } else if hint.starts_with("http") {
+            native_text::Kind::Url
+        } else if hint.contains("Benutzer") {
+            native_text::Kind::Username
+        } else {
+            native_text::Kind::Plain
+        };
+        let rect = response.rect.shrink2(egui::vec2(SPACE_M, 0.0));
+        return native_text::edit(ui.ctx(), id, rect, value, kind, tapped).submitted;
+    }
+    #[cfg(not(target_os = "ios"))]
+    {
+        let submitted = response.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+        paste_offer(ui, &response, value);
+        submitted
+    }
 }
 
-/// Phones: egui's text fields have no paste menu there, so the field last
+/// Android: egui's text fields have no paste menu there, so the field last
 /// tapped gets an "Einfügen" link under it that inserts the system clipboard.
 /// It stays after the field loses focus, because tapping it takes the focus.
-#[cfg(any(target_os = "android", target_os = "ios"))]
+#[cfg(target_os = "android")]
 fn paste_offer(ui: &mut egui::Ui, field: &egui::Response, value: &mut String) {
     let key = egui::Id::new("klang-paste-target");
     if field.has_focus() {
@@ -1543,28 +1572,6 @@ fn paste_offer(ui: &mut egui::Ui, field: &egui::Response, value: &mut String) {
 
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 fn paste_offer(_ui: &mut egui::Ui, _field: &egui::Response, _value: &mut String) {}
-
-/// The text on the system clipboard, if there is any.
-#[cfg(target_os = "ios")]
-fn system_clipboard() -> Option<String> {
-    use objc2::runtime::AnyObject;
-    use objc2::{class, msg_send};
-    unsafe {
-        let board: *mut AnyObject = msg_send![class!(UIPasteboard), generalPasteboard];
-        if board.is_null() {
-            return None;
-        }
-        let text: *mut AnyObject = msg_send![board, string];
-        if text.is_null() {
-            return None;
-        }
-        let utf8: *const std::ffi::c_char = msg_send![text, UTF8String];
-        if utf8.is_null() {
-            return None;
-        }
-        Some(std::ffi::CStr::from_ptr(utf8).to_string_lossy().into_owned())
-    }
-}
 
 /// The text on the system clipboard, if there is any (ClipboardManager over JNI).
 #[cfg(target_os = "android")]
@@ -3186,9 +3193,18 @@ impl App {
         }
 
         let width = SEARCH_WIDTH.min(ui.available_width() - CONTROL * 2.0);
+        let id = ui.next_auto_id();
+        #[cfg(target_os = "ios")]
+        let native = native_text::editing(id);
+        #[cfg(not(target_os = "ios"))]
+        let native = false;
+        let mut blank = String::new();
+        let hint = if native && !self.search.is_empty() { "" } else { "Suchen…" };
         let response = ui.add(
-            egui::TextEdit::singleline(&mut self.search)
-                .hint_text("Suchen…")
+            egui::TextEdit::singleline(if native { &mut blank } else { &mut self.search })
+                .id(id)
+                .interactive(!cfg!(target_os = "ios"))
+                .hint_text(hint)
                 .desired_width(width)
                 .min_size(egui::vec2(width, CONTROL))
                 .margin(egui::Margin {
@@ -3205,14 +3221,25 @@ impl App {
             16.0,
             TEXT_WEAK,
         );
-        if std::mem::take(&mut self.focus_search) {
-            response.request_focus();
-        }
-        let enter = response.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+        #[cfg(target_os = "ios")]
+        let (enter, changed) = {
+            let tapped = ui.interact(response.rect, id.with("tap"), egui::Sense::click()).clicked()
+                || std::mem::take(&mut self.focus_search);
+            let rect = egui::Rect::from_x_y_ranges(response.rect.left() + 34.0..=response.rect.right() - 12.0, response.rect.y_range());
+            let outcome = native_text::edit(ui.ctx(), id, rect, &mut self.search, native_text::Kind::Search, tapped);
+            (outcome.submitted, outcome.changed)
+        };
+        #[cfg(not(target_os = "ios"))]
+        let (enter, changed) = {
+            if std::mem::take(&mut self.focus_search) {
+                response.request_focus();
+            }
+            (response.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)), response.changed())
+        };
         if enter {
             self.typed_at = None;
             self.run_search(ctx);
-        } else if response.changed() {
+        } else if changed {
             // Search as you type, once the keys pause for a moment.
             self.typed_at = Some(ui.input(|i| i.time));
         }
@@ -4690,11 +4717,23 @@ fn attach_to_scene(frame: &impl raw_window_handle::HasWindowHandle) {
     }
 }
 
+/// winit's UIView, the one egui draws into.
+#[cfg(target_os = "ios")]
+fn root_view(frame: &impl raw_window_handle::HasWindowHandle) -> *mut objc2::runtime::AnyObject {
+    match frame.window_handle().map(|h| h.as_raw()) {
+        Ok(raw_window_handle::RawWindowHandle::UiKit(uikit)) => uikit.ui_view.as_ptr() as *mut _,
+        _ => std::ptr::null_mut(),
+    }
+}
+
 impl eframe::App for App {
 
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         #[cfg(target_os = "ios")]
-        attach_to_scene(_frame);
+        {
+            attach_to_scene(_frame);
+            native_text::begin_frame(ctx, root_view(_frame));
+        }
         self.pump(ctx);
         // Wishes on their way are checked every few seconds.
         let now = ctx.input(|i| i.time);
