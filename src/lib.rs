@@ -1109,6 +1109,12 @@ fn recent_entry(ui: &mut egui::Ui, picture: Option<egui::TextureId>, item: &Rece
     response.clicked()
 }
 
+/// The speaker button while music plays on a speaker: lit in the accent.
+fn lit_cast(ui: &egui::Ui, rect: egui::Rect) {
+    ui.painter().rect_filled(rect, RADIUS_M, accent_tint(0.18));
+    paint_icon(ui.painter(), Icon::Cast, rect.center(), ICON, ACCENT);
+}
+
 /// One choice in the speaker picker: name, kind, a mark on the active one.
 fn speaker_row(ui: &mut egui::Ui, name: &str, kind: &str, active: bool) -> egui::Response {
     let (rect, response) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 44.0), egui::Sense::click());
@@ -3418,6 +3424,11 @@ impl App {
 
     /// One frame: the login card until the client is up, then the three-pane layout.
     fn draw(&mut self, ctx: &egui::Context) {
+        self.draw_screen(ctx);
+        self.toast(ctx);
+    }
+
+    fn draw_screen(&mut self, ctx: &egui::Context) {
         if !self.logged_in || self.client.is_none() {
             self.login_ui(ctx);
             return;
@@ -3725,6 +3736,13 @@ impl App {
             }
             ui.add_space(gap);
             let cast = icon_button(ui, Icon::Cast, t(Key::PlayOnSpeaker));
+            if let Some(speaker) = &self.casting {
+                lit_cast(ui, cast.rect);
+                // The speaker's name under the button, small.
+                let name = text_line(ui, &speaker.name, 140.0, font(TEXT_SMALL), ACCENT, egui::Align::Center);
+                let at = egui::pos2(cast.rect.center().x - name.size().x / 2.0, cast.rect.bottom() + 2.0);
+                ui.painter().galley(at, name, ACCENT);
+            }
             if cast.clicked() {
                 self.speakers_open = !self.speakers_open;
                 if self.speakers_open {
@@ -4062,27 +4080,6 @@ impl App {
 
     fn status_ui(&mut self, ui: &mut egui::Ui) {
         ui.spacing_mut().item_spacing.x = SPACE_M;
-        // A confirmation shows for three seconds, then the status comes back.
-        if self.notice.is_some() {
-            let now = ui.input(|i| i.time);
-            let since = *self.notice_at.get_or_insert(now);
-            if now - since > 3.0 {
-                self.notice = None;
-                self.notice_at = None;
-            } else if let Some(text) = &self.notice {
-                egui::Frame {
-                    fill: accent_tint(0.16),
-                    corner_radius: PILL,
-                    inner_margin: egui::Margin::symmetric(12, 5),
-                    ..Default::default()
-                }
-                .show(ui, |ui| {
-                    ui.add(egui::Label::new(egui::RichText::new(text.clone()).size(TEXT_SMALL).color(TEXT)))
-                });
-                ui.ctx().request_repaint_after(std::time::Duration::from_millis(250));
-                return;
-            }
-        }
         if self.loading > 0 {
             ui.add(egui::Spinner::new().size(ICON).color(ACCENT));
         }
@@ -4140,6 +4137,59 @@ impl App {
         response
     }
 
+    /// A confirmation ("Als Nächstes: …", "Spielt gleich auf Echo Küche")
+    /// floats above the player for three seconds and fades out.
+    fn toast(&mut self, ctx: &egui::Context) {
+        let Some(text) = self.notice.clone() else {
+            self.notice_at = None;
+            return;
+        };
+        let now = ctx.input(|i| i.time);
+        let since = now - *self.notice_at.get_or_insert(now);
+        if since > 3.0 {
+            self.notice = None;
+            self.notice_at = None;
+            return;
+        }
+        // In quickly, out gently.
+        let alpha = ((since / 0.15).min(1.0) * ((3.0 - since) / 0.4).min(1.0)) as f32;
+        let screen = ctx.screen_rect();
+        let bottom = match self.mini_rect {
+            Some(mini) if is_phone(ctx) => mini.top(),
+            _ => screen.bottom() - PLAYER_BAR_HEIGHT,
+        };
+        let lift = (1.0 - (since / 0.15).min(1.0) as f32) * 8.0;
+        let icon = self.casting.is_some().then_some(Icon::Cast);
+        egui::Area::new(egui::Id::new("toast"))
+            .order(egui::Order::Tooltip)
+            .interactable(false)
+            .pivot(egui::Align2::CENTER_BOTTOM)
+            .fixed_pos(egui::pos2(screen.center().x, bottom - SPACE_M + lift))
+            .show(ctx, |ui| {
+                ui.multiply_opacity(alpha);
+                egui::Frame {
+                    fill: ELEVATED,
+                    stroke: stroke(1.0, border()),
+                    corner_radius: PILL,
+                    inner_margin: egui::Margin { left: if icon.is_some() { 12 } else { 16 }, right: 16, top: 9, bottom: 9 },
+                    shadow: egui::Shadow { offset: [0, 8], blur: 24, spread: 0, color: egui::Color32::from_black_alpha(110) },
+                    ..Default::default()
+                }
+                .show(ui, |ui| {
+                    ui.set_max_width((screen.width() - 48.0).min(420.0));
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = SPACE_S;
+                        if let Some(icon) = icon {
+                            let (rect, _) = ui.allocate_exact_size(egui::vec2(ICON, ICON), egui::Sense::hover());
+                            paint_icon(ui.painter(), icon, rect.center(), ICON, ACCENT);
+                        }
+                        ui.add(egui::Label::new(egui::RichText::new(text).size(TEXT_BODY - 0.5).color(TEXT)).wrap());
+                    });
+                });
+            });
+        ctx.request_repaint_after(std::time::Duration::from_millis(30));
+    }
+
     // -- player bar ---------------------------------------------------------
 
     fn player_bar(&mut self, ctx: &egui::Context) {
@@ -4164,9 +4214,10 @@ impl App {
         self.volume_ui(ui);
         ui.add_space(SPACE_S);
         if self.extensions.echo {
-            let cast = icon_button(ui, Icon::Cast, t(Key::PlayOnSpeakerAlexa));
-            if self.casting.is_some() {
-                ui.painter().circle_filled(cast.rect.center_bottom() + egui::vec2(0.0, 1.0), 2.0, ACCENT);
+            let mut cast = icon_button(ui, Icon::Cast, t(Key::PlayOnSpeakerAlexa));
+            if let Some(speaker) = &self.casting {
+                lit_cast(ui, cast.rect);
+                cast = cast.on_hover_text(i18n::playing_on(&speaker.name));
             }
             if cast.clicked() {
                 self.speakers_open = !self.speakers_open;

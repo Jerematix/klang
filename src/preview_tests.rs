@@ -746,6 +746,12 @@ fn preview_tracks() {
     shot.app.casting = Some(speakers::Speaker { id: "echo-1".into(), name: "Echo Küche".into(), kind: "alexa".into() });
     shot.playing = Some(false);
     shot.shot("12d-speakers", None);
+    shot.app.speakers_open = false;
+    shot.app.notice = Some("Spielt gleich auf Echo Küche".into());
+    shot.app.notice_at = Some(shot.time - 0.5);
+    shot.shot("12f-toast", None);
+    shot.app.notice = None;
+    shot.app.notice_at = None;
 
     shot.scene(FULL);
     shot.covers(&ids(&album_ids(&library())));

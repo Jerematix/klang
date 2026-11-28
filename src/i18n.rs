@@ -568,6 +568,10 @@ pub fn casting_to(speaker: &str) -> String {
     if de() { format!("Spielt gleich auf {speaker}") } else { format!("Starting on {speaker}") }
 }
 
+pub fn playing_on(speaker: &str) -> String {
+    if de() { format!("Spielt auf {speaker}") } else { format!("Playing on {speaker}") }
+}
+
 pub fn sending_to(speaker: &str) -> String {
     if de() { format!("Schicke an {speaker} …") } else { format!("Sending to {speaker} …") }
 }
