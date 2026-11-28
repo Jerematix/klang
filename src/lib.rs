@@ -692,6 +692,13 @@ fn initial(name: &str) -> String {
         .to_string()
 }
 
+/// Whether the server turned the credentials down, as opposed to not being
+/// reachable: only then does klang send anyone back to the login.
+fn is_rejection(raw: &str) -> bool {
+    let lower = raw.to_lowercase();
+    lower.contains("wrong username") || lower.contains("code 40") || lower.contains("http 401") || lower.contains("http 403")
+}
+
 /// A failed request in words a listener understands; the raw text stays on hover.
 fn human_error(raw: &str) -> &'static str {
     let lower = raw.to_lowercase();
@@ -1663,6 +1670,13 @@ fn login_field(ui: &mut egui::Ui, label: &str, value: &mut String, secret: bool,
 struct App {
     settings: Settings,
     logged_in: bool,
+    /// When to ask the server again after it could not be reached (egui time).
+    reconnect_at: Option<f64>,
+    /// How many tries in a row failed, for the back-off.
+    reconnect_tries: u32,
+    /// The login form was just sent: an unreachable server is an error to
+    /// show there, not an outage to wait out.
+    trying_new_login: bool,
     client: Option<Arc<Client>>,
     view: View,
     artists: Vec<Artist>,
@@ -1759,7 +1773,10 @@ fn settings_path() -> PathBuf {
 impl App {
     fn new(cc: &eframe::CreationContext<'_>) -> Self {
         #[cfg(target_os = "ios")]
-        attach_to_scene(cc);
+        {
+            attach_to_scene(cc);
+            play_through_silent_mode();
+        }
         install_style(&cc.egui_ctx);
         let settings: Settings = std::fs::read_to_string(settings_path())
             .ok()
@@ -1771,6 +1788,9 @@ impl App {
         let gateway = settings.has_gate();
         let mut app = Self {
             logged_in: !settings.base.is_empty(),
+            reconnect_at: None,
+            reconnect_tries: 0,
+            trying_new_login: false,
             settings,
             client: None,
             view: View::Albums,
@@ -1833,8 +1853,14 @@ impl App {
 
     fn save_settings(&self) {
         let _ = std::fs::create_dir_all(settings_path().parent().unwrap_or(PathBuf::from(".").as_path()));
+        // Write beside, then rename: a crash mid-write never leaves a broken
+        // file that would forget the login.
         if let Ok(raw) = serde_json::to_string_pretty(&self.settings) {
-            let _ = std::fs::write(settings_path(), raw);
+            let path = settings_path();
+            let partial = path.with_extension("json.partial");
+            if std::fs::write(&partial, raw).is_ok() {
+                let _ = std::fs::rename(&partial, &path);
+            }
         }
     }
 
@@ -1863,7 +1889,9 @@ impl App {
                     Ok(version) => Msg::Version(version),
                     Err(error) => Msg::LoginFailed(error),
                 });
-                self.refresh(ctx);
+                if self.reconnect_tries == 0 {
+                    self.refresh(ctx);
+                }
             }
             Err(error) => {
                 self.client = None;
@@ -2455,7 +2483,15 @@ impl App {
         while let Ok(message) = self.rx.try_recv() {
             self.loading = self.loading.saturating_sub(1);
             match message {
-                Msg::Version(version) => self.status = Some(format!("Server {version}")),
+                Msg::Version(version) => {
+                    self.trying_new_login = false;
+                    if self.reconnect_tries > 0 {
+                        // Back after an outage: load what failed meanwhile.
+                        self.reconnect_tries = 0;
+                        self.refresh(ctx);
+                    }
+                    self.status = Some(format!("Server {version}"));
+                }
                 Msg::Artists(artists) => {
                     self.artists = artists;
                     self.ready.artists = true;
@@ -2466,10 +2502,22 @@ impl App {
                     self.ready.albums = true;
                 }
                 Msg::Done => {}
-                Msg::LoginFailed(error) => {
+                Msg::LoginFailed(error) if is_rejection(&error) || self.trying_new_login => {
+                    self.trying_new_login = false;
+                    // The server said no to these credentials: back to the
+                    // login, every field still filled in.
                     self.logged_in = false;
                     self.client = None;
+                    self.reconnect_at = None;
                     self.login_error = Some(error);
+                }
+                Msg::LoginFailed(error) => {
+                    // Not reachable (no network, NetBird off, server restarting):
+                    // stay logged in and try again, every 5 s up to every minute.
+                    self.reconnect_tries += 1;
+                    let wait = (5.0 * self.reconnect_tries as f64).min(60.0);
+                    self.reconnect_at = Some(ctx.input(|i| i.time) + wait);
+                    self.status = Some(format!("{} · neuer Versuch in {wait:.0} s", human_error(&error)));
                 }
                 Msg::History(recent) => self.recent = recent,
                 Msg::Catalogue(query, hit) => {
@@ -3071,6 +3119,8 @@ impl App {
         submit |= accent_button(ui, None, "Verbinden", ui.available_width()).clicked();
         if submit {
             self.logged_in = true;
+            self.trying_new_login = true;
+            self.reconnect_tries = 0;
             self.connect(ctx);
         }
     }
@@ -4683,6 +4733,33 @@ impl App {
     }
 }
 
+#[cfg(target_os = "ios")]
+#[link(name = "AVFAudio", kind = "framework")]
+unsafe extern "C" {}
+
+/// Music plays with the ring/silent switch on silent and in the background,
+/// like every music app: the audio session's Playback category.
+#[cfg(target_os = "ios")]
+fn play_through_silent_mode() {
+    use objc2::rc::Retained;
+    use objc2::runtime::{AnyClass, AnyObject, Bool};
+    use objc2::{class, msg_send};
+    let Some(session_class) = AnyClass::get(c"AVAudioSession") else {
+        return;
+    };
+    unsafe {
+        let session: *mut AnyObject = msg_send![session_class, sharedInstance];
+        if session.is_null() {
+            return;
+        }
+        let name = std::ffi::CString::new("AVAudioSessionCategoryPlayback").unwrap();
+        let category: Retained<AnyObject> = msg_send![class!(NSString), stringWithUTF8String: name.as_ptr()];
+        let null: *mut *mut AnyObject = std::ptr::null_mut();
+        let _: Bool = msg_send![session, setCategory: &*category, error: null];
+        let _: Bool = msg_send![session, setActive: Bool::YES, error: null];
+    }
+}
+
 /// iOS 27 only shows windows that belong to a UIScene, and winit 0.30 makes
 /// its window without one: attach it to the app's scene and show it.
 #[cfg(target_os = "ios")]
@@ -4828,6 +4905,18 @@ impl eframe::App for App {
         self.draw(ctx);
         #[cfg(target_os = "android")]
         sync_soft_keyboard(ctx);
+        #[cfg(target_os = "ios")]
+        native_text::end_frame();
+        // Offline at start or after a hiccup: try again until the server answers.
+        if let Some(at) = self.reconnect_at {
+            let now = ctx.input(|i| i.time);
+            if now >= at {
+                self.reconnect_at = None;
+                self.connect(ctx);
+            } else {
+                ctx.request_repaint_after(std::time::Duration::from_secs_f64(at - now));
+            }
+        }
         // The bars in the logo and the playing row dance at about 25 frames a second.
         if self.playback.playing {
             ctx.request_repaint_after(std::time::Duration::from_millis(40));

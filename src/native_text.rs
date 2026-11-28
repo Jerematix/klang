@@ -107,16 +107,30 @@ thread_local! {
 }
 
 /// Remembers winit's view; called every frame before anything is drawn. A
-/// field that was not drawn last frame (another screen) stops editing.
+/// touch egui sees (anywhere outside the native field, which takes its own
+/// touches: a scroll, a button, another field) ends the editing.
 pub fn begin_frame(ctx: &egui::Context, view: *mut AnyObject) {
     let _ = CONTEXT.set(ctx.clone());
     VIEW.store(view, Ordering::Relaxed);
+    let touched = ctx.input(|i| i.pointer.any_pressed());
+    FIELD.with_borrow_mut(|field| {
+        if let Some(field) = field {
+            if field.active.is_some() && touched {
+                stop(field);
+            }
+            field.seen = false;
+        }
+    });
+}
+
+/// Called after everything is drawn: a field that was not on screen this
+/// frame (the login is done, another page) puts the keyboard away right now.
+pub fn end_frame() {
     FIELD.with_borrow_mut(|field| {
         if let Some(field) = field {
             if field.active.is_some() && !field.seen {
                 stop(field);
             }
-            field.seen = false;
         }
     });
 }
@@ -167,9 +181,9 @@ pub fn edit(
             stop(field);
             return;
         }
-        // A touch egui sees landed outside the field: done typing there.
+        // UIKit let go of it (the keyboard's own dismiss key, say).
         let responding: Bool = unsafe { msg_send![&*field.view, isFirstResponder] };
-        if ctx.input(|i| i.pointer.any_pressed()) || (!responding.as_bool() && !tapped) {
+        if !responding.as_bool() && !tapped {
             stop(field);
         }
     });
@@ -240,6 +254,12 @@ fn stop(field: &mut Field) {
     unsafe {
         let _: Bool = msg_send![&*field.view, resignFirstResponder];
         let _: () = msg_send![&*field.view, setHidden: Bool::YES];
+        // UIKit hands first responder to winit's view (a UIKeyInput) when the
+        // field lets go, which keeps a keyboard up: end all editing there too.
+        let parent = VIEW.load(Ordering::Relaxed);
+        if !parent.is_null() {
+            let _: Bool = msg_send![parent, endEditing: Bool::YES];
+        }
     }
     repaint();
 }

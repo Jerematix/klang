@@ -216,6 +216,9 @@ impl Shot {
                 ..Default::default()
             },
             logged_in: true,
+            reconnect_at: None,
+            reconnect_tries: 0,
+            trying_new_login: false,
             client: Some(Arc::new(Client::new(Settings::default()).unwrap())),
             view: View::Albums,
             artists: Vec::new(),
