@@ -1248,16 +1248,24 @@ fn empty_state(ui: &mut egui::Ui, icon: Icon, title: &str, hint: &str) {
     let p = ui.painter();
     let badge = center - egui::vec2(0.0, 52.0);
     p.circle_filled(badge, 32.0, ELEVATED);
-    paint_icon(&p, icon, badge, 32.0, TEXT_WEAK);
-    p.text(center, egui::Align2::CENTER_CENTER, title, font(TEXT_TITLE), TEXT);
+    paint_icon(p, icon, badge, 32.0, TEXT_WEAK);
+    // Title and hint wrap to the width there is, centered line by line.
+    let wrap = (rect.width() - SPACE_XL * 2.0).clamp(120.0, 420.0);
+    let centered = |text: &str, font_id: egui::FontId, color: egui::Color32| {
+        let mut job = egui::text::LayoutJob::simple(text.to_owned(), font_id, color, wrap);
+        job.halign = egui::Align::Center;
+        p.layout_job(job)
+    };
+    let mut y = center.y - 12.0;
+    if !title.is_empty() {
+        let galley = centered(title, font(TEXT_TITLE), TEXT);
+        let height = galley.size().y;
+        p.galley(egui::pos2(center.x, y), galley, TEXT);
+        y += height + SPACE_S;
+    }
     if !hint.is_empty() {
-        p.text(
-            center + egui::vec2(0.0, SPACE_XL),
-            egui::Align2::CENTER_CENTER,
-            hint,
-            font(TEXT_BODY),
-            TEXT_WEAK,
-        );
+        let galley = centered(hint, font(TEXT_BODY), TEXT_WEAK);
+        p.galley(egui::pos2(center.x, y), galley, TEXT_WEAK);
     }
 }
 
@@ -2574,19 +2582,21 @@ impl App {
         if waiting > 0 {
             line.push_str(&format!(" · {waiting} werden geladen"));
         }
-        ui.add(egui::Label::new(egui::RichText::new(line).size(TEXT_SMALL).color(TEXT_WEAK)));
+        // "0 MB" over an empty page says nothing.
+        if !songs.is_empty() || waiting > 0 {
+            ui.add(egui::Label::new(egui::RichText::new(line).size(TEXT_SMALL).color(TEXT_WEAK)));
+        }
         if let Some(error) = error {
             ui.add(egui::Label::new(egui::RichText::new(format!("Fehlgeschlagen: {}", human_error(&error))).size(TEXT_SMALL).color(TEXT_WEAK)))
                 .on_hover_text(error);
         }
         ui.add_space(SPACE_M);
         if songs.is_empty() {
-            list_state(
+            empty_state(
                 ui,
-                true,
                 Icon::Download,
-                "",
-                "Noch nichts auf dem Gerät: bei einem Album, einer Playlist oder einem Song auf den Pfeil nach unten tippen.",
+                "Noch nichts auf dem Gerät",
+                "Tipp bei einem Album oder einer Playlist auf den Pfeil, bei einem Song aufs „…“-Menü. Was hier liegt, spielt auch ohne Netz.",
             );
             return;
         }
@@ -3623,7 +3633,8 @@ impl App {
             state.corner_radius = BUTTON_RADIUS;
         }
 
-        let width = SEARCH_WIDTH.min(ui.available_width() - CONTROL * 2.0);
+        // Room for the settings button and a gap before it.
+        let width = SEARCH_WIDTH.min(ui.available_width() - CONTROL - SPACE_L * 2.0);
         let id = ui.next_auto_id();
         #[cfg(target_os = "ios")]
         let native = native_text::editing(id);
@@ -3636,7 +3647,8 @@ impl App {
                 .id(id)
                 .interactive(!cfg!(target_os = "ios"))
                 .hint_text(hint)
-                .desired_width(width)
+                // The width is the whole field: the text gets what the margins leave.
+                .desired_width(width - 46.0)
                 .min_size(egui::vec2(width, CONTROL))
                 .margin(egui::Margin {
                     left: 34,
