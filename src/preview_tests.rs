@@ -17,6 +17,8 @@ struct Shot {
     /// Player states the real audio thread cannot be put into from a test.
     playing: Option<bool>,
     loading: bool,
+    /// Keys for the next frame, e.g. the remote's arrows.
+    events: Vec<egui::Event>,
 }
 
 fn album(id: &str, name: &str, artist: &str, year: i64) -> Album {
@@ -291,6 +293,7 @@ impl Shot {
             stream_pending: false,
             autoplay: None,
             playback: Playback::default(),
+            tv: None,
         };
         Self {
             ctx,
@@ -300,6 +303,7 @@ impl Shot {
             size,
             playing: None,
             loading: false,
+            events: Vec::new(),
         }
     }
 
@@ -317,6 +321,10 @@ impl Shot {
             ..Default::default()
         };
         self.time += 0.05;
+        input.events.append(&mut self.events);
+        if let Some(tv) = &mut self.app.tv {
+            tv.filter(&mut input);
+        }
         if let Some(p) = pointer {
             input.events.push(egui::Event::PointerMoved(p));
         }
@@ -342,9 +350,14 @@ impl Shot {
             if self.playing.is_some() {
                 self.app.playback.active = true;
                 self.app.playback.elapsed = 83;
+                self.app.playback.position_ms = 83_000;
             }
             self.app.playback.loading = self.loading;
+            if self.app.tv.is_some() {
+                self.app.tv_input(ctx);
+            }
             self.app.draw(ctx);
+            self.app.tv_end_frame(ctx);
         });
         for (id, delta) in output.textures_delta.set {
             let egui::ImageData::Color(image) = delta.image;
@@ -506,7 +519,10 @@ impl Shot {
         self.ctx.set_pixels_per_point(2.0);
         self.textures.clear();
         self.size = size;
+        self.events.clear();
         let app = &mut self.app;
+        app.tv = None;
+        app.lyrics = None;
         app.view = View::Albums;
         app.logged_in = true;
         app.artists.clear();
@@ -1040,4 +1056,127 @@ fn preview_english() {
     shot.app.now_playing = Some(tracks()[0].clone());
     shot.app.queue = tracks();
     shot.shot("48-en-album", None);
+}
+
+/// A 1080p TV: `tv::HEIGHT` points tall, 1920x1080 pixels in the PNG.
+const TV_PIXELS: egui::Vec2 = egui::vec2(1920.0, 1080.0);
+
+impl Shot {
+    /// `scene` in TV mode, at the zoom `tv::fit_zoom` picks on a 1080p TV.
+    fn tv_scene(&mut self) -> &mut App {
+        let ppp = TV_PIXELS.y / tv::HEIGHT;
+        self.scene(TV_PIXELS / ppp);
+        self.ctx.set_pixels_per_point(ppp);
+        self.app.tv = Some(tv::Tv::default());
+        &mut self.app
+    }
+
+    /// Press `key` on the remote (one frame), after a frame to settle the focus.
+    fn press(&mut self, keys: &[egui::Key]) {
+        let _ = self.frame(None, None);
+        for key in keys {
+            for pressed in [true, false] {
+                self.events.push(egui::Event::Key { key: *key, physical_key: None, pressed, repeat: false, modifiers: Default::default() });
+            }
+            let _ = self.frame(None, None);
+        }
+    }
+}
+
+#[test]
+fn preview_tv() {
+    use egui::Key::{ArrowDown, ArrowLeft, ArrowRight};
+    let mut shot = Shot::new(TV_PIXELS);
+    let all = library();
+
+    // The album grid; the remote went right and down from the first cover.
+    shot.tv_scene();
+    shot.covers(&ids(&album_ids(&all)));
+    shot.app.albums = all.clone();
+    shot.app.now_playing = Some(tracks()[2].clone());
+    shot.app.queue = tracks();
+    shot.playing = Some(true);
+    shot.press(&[ArrowRight, ArrowDown]);
+    shot.shot("40-tv-albums", None);
+    // Left from the first column reaches the rail.
+    shot.press(&[ArrowLeft, ArrowLeft]);
+    shot.shot("40b-tv-albums-rail", None);
+
+    shot.tv_scene();
+    shot.app.artists = artists();
+    shot.app.view = View::ArtistAlbums { id: "a-1".into(), name: "Tocotronic".into() };
+    let albums = library()[..4].to_vec();
+    shot.covers(&ids(&album_ids(&albums)));
+    shot.app.artist_albums = albums;
+    shot.app.back = vec![View::Artists];
+    shot.photos(&artists()[..1], 1);
+    shot.app.artist_top = tracks().into_iter().take(5).collect();
+    shot.app.hearts = ["s-2".to_string()].into();
+    shot.press(&[ArrowDown, ArrowDown]);
+    shot.shot("41-tv-artist", None);
+
+    shot.tv_scene();
+    shot.covers(&ids(&album_ids(&all)));
+    shot.app.view = View::Album { id: "al-1".into() };
+    shot.app.back = vec![View::Albums];
+    shot.app.album = Some(all[0].clone());
+    shot.app.songs = tracks();
+    shot.app.now_playing = Some(tracks()[2].clone());
+    shot.app.queue = tracks();
+    shot.playing = Some(true);
+    shot.press(&[ArrowDown, ArrowDown, ArrowDown]);
+    shot.shot("42-tv-album", None);
+
+    shot.tv_scene();
+    shot.covers(&ids(&album_ids(&all)));
+    shot.app.view = View::NowPlaying;
+    shot.app.back = vec![View::Albums];
+    let song = tracks()[2].clone();
+    let lines = ["Ich bin ein Lied", "das niemand singt", "", "Ich habe geträumt, ich war wach", "und die Stadt lag still", "im Schnee von gestern"];
+    shot.app.lyrics = Some((
+        song.id.clone(),
+        Some(Lyrics {
+            synced: lines.iter().enumerate().map(|(index, line)| (60_000 + index as u64 * 15_000, line.to_string())).collect(),
+            plain: Vec::new(),
+            source: "LRCLIB".into(),
+        }),
+    ));
+    shot.app.now_playing = Some(song);
+    shot.app.queue = tracks();
+    shot.app.hearts = ["s-3".to_string()].into();
+    shot.app.shuffle = true;
+    shot.playing = Some(true);
+    shot.shot("43-tv-now-playing", None);
+    shot.press(&[ArrowRight, ArrowRight, ArrowRight]);
+    shot.app.speakers_open = true;
+    shot.app.speakers = Some(Ok(vec![Speaker { id: "e-1".into(), name: "Echo Küche".into(), kind: "alexa".into() }]));
+    shot.shot("43b-tv-speakers", None);
+
+    shot.tv_scene();
+    shot.covers(&ids(&album_ids(&all)));
+    shot.app.search = "die".into();
+    shot.app.view = View::Search;
+    shot.photos(&artists()[..2], 2);
+    shot.app.search_hit = SearchHit { artists: artists()[..2].to_vec(), albums: all[..4].to_vec(), songs: tracks() };
+    shot.shot("44-tv-search", None);
+
+    shot.tv_scene().logged_in = false;
+    shot.shot("45-tv-login", None);
+    // Select on the field opens the keyboard; down, right, Select types a "w".
+    shot.app.settings.base.clear();
+    shot.press(&[egui::Key::Enter]);
+    shot.press(&[ArrowDown, ArrowRight, egui::Key::Enter]);
+    shot.shot("45b-tv-keyboard", None);
+    assert_eq!(shot.app.settings.base, "w");
+    // Back closes it, the focus is on the field again.
+    shot.press(&[egui::Key::BrowserBack]);
+    assert!(shot.app.tv.as_ref().is_some_and(|tv| tv.typing.is_none()));
+    shot.app.settings.base = "https://music.example.org".into();
+
+    shot.tv_scene();
+    shot.covers(&ids(&album_ids(&all)));
+    shot.app.albums = all.clone();
+    shot.app.settings_open = true;
+    shot.press(&[ArrowDown]);
+    shot.shot("46-tv-settings", None);
 }
