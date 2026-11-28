@@ -42,6 +42,7 @@ def song_info(song):
         "album": song.get("album") or "",
         "suffix": (song.get("suffix") or "").lower(),
         "coverArt": song.get("coverArt") or "",
+        "duration": int(song.get("duration") or 0),
         "artistId": song.get("artistId") or "",
         "albumId": song.get("albumId") or song.get("parent") or "",
     }

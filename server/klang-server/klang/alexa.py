@@ -738,6 +738,9 @@ def echo_status(device):
         if playing:
             position += int((time.time() - q.get("updated", time.time())) * 1000)
         return 200, {"song_id": song["id"], "title": song["title"], "artist": song["artist"],
+                     "album": song.get("album", ""), "cover_art": song.get("coverArt", ""),
+                     "duration": song.get("duration", 0), "album_id": song.get("albumId", ""),
+                     "artist_id": song.get("artistId", ""),
                      "position_ms": position, "playing": playing, "index": q["idx"]}
 
 

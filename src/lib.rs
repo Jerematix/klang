@@ -1395,7 +1395,9 @@ enum Msg {
     /// The queue went to this speaker, or did not.
     Cast(Result<Speaker, String>),
     /// What the speaker plays now: song id, milliseconds in, playing.
-    EchoStatus(Option<(String, u64, bool)>),
+    EchoStatus(Option<(Song, u64, bool)>),
+    /// Speakers klang plays on right now, also when started by voice.
+    EchoSessions(Vec<(Speaker, Song, u64, bool)>),
     AlbumTracks(Box<Album>, Vec<Song>),
     Playlists(Vec<Playlist>),
     PlaylistTracks(Vec<Song>),
@@ -3290,13 +3292,29 @@ impl App {
                     self.echo_poll_at = 0.0;
                 }
                 Msg::Cast(Err(error)) => self.status = Some(error),
+                Msg::EchoSessions(sessions) => {
+                    // Music started on an Echo (by voice, or from another device):
+                    // follow it here, as long as this device plays nothing itself.
+                    let idle = self.casting.is_none() && !self.playback.active && !self.stream_pending;
+                    if let Some((speaker, song, position, playing)) =
+                        sessions.into_iter().filter(|session| session.3).next().filter(|_| idle)
+                    {
+                        self.notice = Some(i18n::playing_on(&speaker.name));
+                        self.now_playing = Some(song.clone());
+                        self.casting = Some(speaker);
+                        self.echo_paused = !playing;
+                        self.echo_now = Some((song.id, position, ctx.input(|i| i.time)));
+                        self.echo_poll_at = ctx.input(|i| i.time) + 3.0;
+                    }
+                }
                 Msg::EchoStatus(report) => {
-                    if let (Some((id, position, playing)), Some(_)) = (report, &self.casting) {
+                    if let (Some((reported, position, playing)), Some(_)) = (report, &self.casting) {
                         let now = ctx.input(|i| i.time);
+                        let id = reported.id.clone();
                         if self.now_playing.as_ref().is_none_or(|song| song.id != id) {
-                            if let Some(song) = self.queue.iter().find(|song| song.id == id).cloned() {
-                                self.now_playing = Some(song);
-                            }
+                            // Past the app's queue the Echo plays on (the artist): show that song too.
+                            let song = self.queue.iter().find(|song| song.id == id).cloned().unwrap_or(reported);
+                            self.now_playing = Some(song);
                         }
                         self.echo_paused = !playing;
                         self.echo_now = Some((id, position, now));
@@ -4380,6 +4398,26 @@ impl App {
             }
         }
         ctx.request_repaint_after(std::time::Duration::from_millis(500));
+    }
+
+    /// While this device plays nothing: look every few seconds whether klang
+    /// plays on an Echo, so music started by voice shows up here too.
+    fn watch_speakers(&mut self, ctx: &egui::Context) {
+        let now = ctx.input(|i| i.time);
+        if now < self.echo_poll_at {
+            ctx.request_repaint_after(std::time::Duration::from_secs_f64(self.echo_poll_at - now));
+            return;
+        }
+        self.echo_poll_at = now + 8.0;
+        let Some(client) = self.client.clone() else { return };
+        let tx = self.tx.clone();
+        let ctx = ctx.clone();
+        std::thread::spawn(move || {
+            if let Ok(sessions) = Echos::new(client).sessions() {
+                let _ = tx.send(Msg::EchoSessions(sessions));
+                ctx.request_repaint();
+            }
+        });
     }
 
     /// Tell the speaker music plays on now; quietly, errors go to the status line.
@@ -5950,6 +5988,8 @@ impl eframe::App for App {
         self.playback = Playback::of(&self.player, self.stream_pending);
         if self.casting.is_some() {
             self.follow_speaker(ctx);
+        } else if self.extensions.echo && !self.playback.active && !self.stream_pending {
+            self.watch_speakers(ctx);
         }
         // Plays count on the server: "now playing" when a song starts, a play
         // once half of it (or four minutes) was heard, as Last.fm counts.

@@ -58,17 +58,26 @@ impl Echos {
         self.client.gate_json(self.client.post(&self.url("play")).json(&body)).map(|_| ())
     }
 
-    /// What `speaker` plays now: song id, milliseconds in, playing; None when idle.
-    pub fn status(&self, speaker: &Speaker) -> Result<Option<(String, u64, bool)>, String> {
+    /// What `speaker` plays now: the song, milliseconds in, playing; None when idle.
+    pub fn status(&self, speaker: &Speaker) -> Result<Option<(crate::api::Song, u64, bool)>, String> {
         let url = format!("{}?device={}", self.url("status"), speaker.id);
         let value = self.client.gate_json(self.client.get(&url))?;
-        let id = string(&value, "song_id");
-        if id.is_empty() {
-            return Ok(None);
-        }
-        let position = value.get("position_ms").and_then(Value::as_u64).unwrap_or(0);
-        let playing = value.get("playing").and_then(Value::as_bool).unwrap_or(false);
-        Ok(Some((id, position, playing)))
+        Ok(session(&value))
+    }
+
+    /// Every speaker klang plays on now (also when started by voice).
+    pub fn sessions(&self) -> Result<Vec<(Speaker, crate::api::Song, u64, bool)>, String> {
+        let value = self.client.gate_json(self.client.get(&self.url("status")))?;
+        Ok(value
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|one| {
+                let (song, position, playing) = session(one)?;
+                let speaker = Speaker { id: string(one, "device"), name: string(one, "name"), kind: "alexa".into() };
+                (!speaker.id.is_empty()).then_some((speaker, song, position, playing))
+            })
+            .collect())
     }
 
     pub fn control(&self, speaker: &Speaker, control: Control) -> Result<(), String> {
@@ -80,6 +89,28 @@ impl Echos {
         let body = json!({ "device": speaker.id, "action": action, "volume": volume });
         self.client.gate_json(self.client.post(&self.url("control")).json(&body)).map(|_| ())
     }
+}
+
+/// A status answer as song, milliseconds in, playing; None when nothing plays.
+fn session(value: &Value) -> Option<(crate::api::Song, u64, bool)> {
+    let id = string(value, "song_id");
+    if id.is_empty() {
+        return None;
+    }
+    let number = |key: &str| value.get(key).and_then(Value::as_u64).unwrap_or(0);
+    let song = crate::api::Song {
+        id,
+        title: string(value, "title"),
+        artist: string(value, "artist"),
+        album: string(value, "album"),
+        cover_art: string(value, "cover_art"),
+        duration: number("duration"),
+        album_id: string(value, "album_id"),
+        artist_id: string(value, "artist_id"),
+        ..Default::default()
+    };
+    let playing = value.get("playing").and_then(Value::as_bool).unwrap_or(false);
+    Some((song, number("position_ms"), playing))
 }
 
 fn string(value: &Value, key: &str) -> String {
