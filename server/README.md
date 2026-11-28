@@ -196,7 +196,7 @@ All `404` unless Echo casting is on, which hides the speakers in the app.
 - `GET /klang-echo/status?device=kitchen_echo` →
   `{"song_id", "title", "artist", "position_ms", "playing", "index"}`, or
   `{"song_id": null, "playing": false}` when idle.
-- `POST /klang-echo/control` `{"device", "action": "pause|resume|next|previous|volume", "volume": 0..1}`
+- `POST /klang-echo/control` `{"device", "action": "pause|resume|next|previous|volume|seek", "volume": 0..1, "position_ms": n}` (seek restarts the song there)
   → `200 {"ok": true}`, passed on to the webhook.
 
 When the app's queue ends, the Echo keeps playing that last artist.

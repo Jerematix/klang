@@ -19,7 +19,11 @@ pub struct Speaker {
 pub enum Control {
     Pause,
     Resume,
+    Next,
+    Previous,
     Volume(f32),
+    /// Milliseconds into the current song.
+    Seek(u64),
 }
 
 pub struct Echos {
@@ -84,9 +88,16 @@ impl Echos {
         let (action, volume) = match control {
             Control::Pause => ("pause", None),
             Control::Resume => ("resume", None),
+            Control::Next => ("next", None),
+            Control::Previous => ("previous", None),
             Control::Volume(level) => ("volume", Some(level)),
+            Control::Seek(_) => ("seek", None),
         };
-        let body = json!({ "device": speaker.id, "action": action, "volume": volume });
+        let position = match control {
+            Control::Seek(ms) => Some(ms),
+            _ => None,
+        };
+        let body = json!({ "device": speaker.id, "action": action, "volume": volume, "position_ms": position });
         self.client.gate_json(self.client.post(&self.url("control")).json(&body)).map(|_| ())
     }
 }

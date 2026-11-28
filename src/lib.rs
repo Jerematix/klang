@@ -1898,6 +1898,8 @@ struct App {
     speakers_open: bool,
     speakers: Option<Result<Vec<Speaker>, String>>,
     casting: Option<Speaker>,
+    /// The desktop player bar, for the speaker band above it.
+    player_rect: Option<egui::Rect>,
     /// The Echo was paused from here (the play button shows Play then).
     echo_paused: bool,
     /// The speaker's last report (song id, ms in) and when it came; when to ask next.
@@ -2047,6 +2049,7 @@ impl App {
             speakers_open: false,
             speakers: None,
             casting: None,
+            player_rect: None,
             echo_paused: false,
             echo_now: None,
             echo_poll_at: 0.0,
@@ -2708,7 +2711,8 @@ impl App {
                 job.wrap.max_rows = 4;
                 let response = ui.add(egui::Label::new(job).sense(egui::Sense::click()));
                 if response.clicked() {
-                    self.player.seek(at / 1000);
+                    let ctx = ui.ctx().clone();
+                    self.seek_to(&ctx, at / 1000);
                 }
                 if is_current && self.lyric_line != current {
                     response.scroll_to_me(Some(egui::Align::Center));
@@ -3027,7 +3031,7 @@ impl App {
             if delta.x < 0.0 {
                 self.skip(ctx, 1);
             } else if self.playback.elapsed > 3 {
-                self.player.seek(0);
+                self.seek_to(ctx, 0);
             } else {
                 self.skip(ctx, -1);
             }
@@ -3443,7 +3447,49 @@ impl App {
     /// One frame: the login card until the client is up, then the three-pane layout.
     fn draw(&mut self, ctx: &egui::Context) {
         self.draw_screen(ctx);
-        self.toast(ctx);
+        let band = self.speaker_band(ctx);
+        self.toast(ctx, band);
+    }
+
+    /// Where music plays on a speaker: a band in the accent above the player
+    /// (as other apps show a connected device); a tap opens the speakers.
+    /// Returns its height, for the toast to sit above it.
+    fn speaker_band(&mut self, ctx: &egui::Context) -> f32 {
+        let Some(speaker) = self.casting.clone() else { return 0.0 };
+        let phone = is_phone(ctx);
+        let base = match (phone, self.mini_rect, self.player_rect) {
+            (true, _, _) if matches!(self.view, View::NowPlaying) => return 0.0,
+            (true, Some(mini), _) => mini,
+            (false, _, Some(bar)) => bar,
+            _ => return 0.0,
+        };
+        let height = 30.0;
+        let rect = egui::Rect::from_min_max(egui::pos2(base.left(), base.top() - height), egui::pos2(base.right(), base.top()));
+        let tapped = egui::Area::new(egui::Id::new("speaker-band"))
+            .order(egui::Order::Middle)
+            .fixed_pos(rect.min)
+            .show(ctx, |ui| {
+                let response = ui.allocate_rect(rect, egui::Sense::click());
+                let p = ui.painter();
+                p.rect_filled(rect, 0.0, accent_tint(if response.hovered() { 0.32 } else { 0.24 }).lerp_to_gamma(PANEL, 0.35));
+                p.hline(rect.x_range(), rect.bottom() - 0.5, stroke(1.0, ACCENT.gamma_multiply(0.5)));
+                let text = i18n::playing_on(&speaker.name);
+                let name = text_line(ui, &text, rect.width() - 64.0, strong(TEXT_SMALL), TEXT, egui::Align::Min);
+                let total = ICON * 0.8 + SPACE_S + name.size().x;
+                let left = rect.center().x - total / 2.0;
+                paint_icon(p, Icon::Cast, egui::pos2(left + ICON * 0.4, rect.center().y), ICON * 0.8, ACCENT);
+                p.galley(egui::pos2(left + ICON * 0.8 + SPACE_S, rect.center().y - name.size().y / 2.0), name, TEXT);
+                response.clicked()
+            })
+            .inner;
+        if tapped {
+            self.speakers_open = true;
+            self.load_speakers();
+            if phone {
+                self.navigate(ctx, View::NowPlaying);
+            }
+        }
+        height
     }
 
     fn draw_screen(&mut self, ctx: &egui::Context) {
@@ -3756,10 +3802,15 @@ impl App {
             let cast = icon_button(ui, Icon::Cast, t(Key::PlayOnSpeaker));
             if let Some(speaker) = &self.casting {
                 lit_cast(ui, cast.rect);
-                // The speaker's name under the button, small.
-                let name = text_line(ui, &speaker.name, 140.0, font(TEXT_SMALL), ACCENT, egui::Align::Center);
-                let at = egui::pos2(cast.rect.center().x - name.size().x / 2.0, cast.rect.bottom() + 2.0);
-                ui.painter().galley(at, name, ACCENT);
+                // "Spielt auf Echo Küche", centered under the row of buttons.
+                let full = ui.max_rect();
+                let text = i18n::playing_on(&speaker.name);
+                let name = text_line(ui, &text, full.width() - 2.0 * SPACE_L - ICON, font(TEXT_SMALL), ACCENT, egui::Align::Min);
+                let total = ICON * 0.8 + SPACE_S + name.size().x;
+                let left = full.center().x - total / 2.0;
+                let y = cast.rect.bottom() + SPACE_M;
+                paint_icon(ui.painter(), Icon::Cast, egui::pos2(left + ICON * 0.4, y + name.size().y / 2.0), ICON * 0.8, ACCENT);
+                ui.painter().galley(egui::pos2(left + ICON * 0.8 + SPACE_S, y), name, ACCENT);
             }
             if cast.clicked() {
                 self.speakers_open = !self.speakers_open;
@@ -4157,7 +4208,7 @@ impl App {
 
     /// A confirmation ("Als Nächstes: …", "Spielt gleich auf Echo Küche")
     /// floats above the player for three seconds and fades out.
-    fn toast(&mut self, ctx: &egui::Context) {
+    fn toast(&mut self, ctx: &egui::Context, above: f32) {
         let Some(text) = self.notice.clone() else {
             self.notice_at = None;
             return;
@@ -4182,7 +4233,7 @@ impl App {
             .order(egui::Order::Tooltip)
             .interactable(false)
             .pivot(egui::Align2::CENTER_BOTTOM)
-            .fixed_pos(egui::pos2(screen.center().x, bottom - SPACE_M + lift))
+            .fixed_pos(egui::pos2(screen.center().x, bottom - above - SPACE_M + lift))
             .show(ctx, |ui| {
                 ui.multiply_opacity(alpha);
                 egui::Frame {
@@ -4216,6 +4267,7 @@ impl App {
             .frame(surface(ELEVATED, egui::Margin::symmetric(24, 0)))
             .show(ctx, |ui| {
                 let edge = ui.max_rect().expand2(egui::vec2(24.0, 0.0));
+                self.player_rect = Some(edge);
                 ui.painter().hline(edge.x_range(), edge.top() + 0.5, stroke(1.0, border()));
                 // Track on the left, transport and progress in the middle, the
                 // right zone mirrors the left so the middle stays centered.
@@ -4420,6 +4472,22 @@ impl App {
         });
     }
 
+    /// Jump to `seconds` into the song, here or on the speaker that plays it.
+    fn seek_to(&mut self, ctx: &egui::Context, seconds: u64) {
+        if self.casting.is_none() {
+            self.player.seek(seconds);
+            return;
+        }
+        // The Echo restarts the song there (a second or two); the bar moves now.
+        let now = ctx.input(|i| i.time);
+        if let Some((_, position, at)) = &mut self.echo_now {
+            *position = seconds * 1000;
+            *at = now;
+        }
+        self.echo_poll_at = now + 5.0;
+        self.speaker_control(Control::Seek(seconds * 1000));
+    }
+
     /// Tell the speaker music plays on now; quietly, errors go to the status line.
     fn speaker_control(&mut self, control: Control) {
         let (Some(client), Some(speaker)) = (self.client.clone(), self.casting.clone()) else { return };
@@ -4562,8 +4630,9 @@ impl App {
         let song = self.now_playing.clone();
         let loaded = song.is_some();
         let position = self.queue_position();
-        let has_previous = position.is_some_and(|index| index > 0);
-        let has_next = position.is_some_and(|index| index + 1 < self.queue.len());
+        let casting = self.casting.is_some();
+        let has_previous = casting || position.is_some_and(|index| index > 0);
+        let has_next = casting || position.is_some_and(|index| index + 1 < self.queue.len());
 
         // Buttons sit a little above the middle to leave room for the line,
         // which only shows while something is loaded.
@@ -4627,7 +4696,11 @@ impl App {
                 _ => TEXT_WEAK,
             };
             paint_icon(ui.painter(), icon, center, ICON, color);
-            if enabled && response.clicked() {
+            if enabled && response.clicked() && casting {
+                // The Echo has its own queue (and plays on past ours): it skips itself.
+                self.speaker_control(if step > 0 { Control::Next } else { Control::Previous });
+                self.echo_poll_at = ctx.input(|i| i.time) + 2.0;
+            } else if enabled && response.clicked() {
                 self.skip(ctx, step);
             }
         }
@@ -4688,7 +4761,8 @@ impl App {
             if seek.clicked() {
                 if let Some(pointer) = seek.interact_pointer_pos() {
                     let fraction = ((pointer.x - track.left()) / track.width()).clamp(0.0, 1.0);
-                    self.player.seek((fraction * duration as f32) as u64);
+                    let ctx = ui.ctx().clone();
+                    self.seek_to(&ctx, (fraction * duration as f32) as u64);
                 }
             }
         }

@@ -749,8 +749,26 @@ def echo_control(body):
     if data is None:
         return 400, {"error": "bad json"}
     device, action = str(data.get("device") or ""), str(data.get("action") or "")
-    if device not in dict(config.ECHOS) or action not in ("pause", "resume", "next", "previous", "volume"):
+    if device not in dict(config.ECHOS) or action not in ("pause", "resume", "next", "previous", "volume", "seek"):
         return 400, {"error": "unknown echo or action"}
+    if action == "seek":
+        # Alexa takes directives only as answers, so the song starts over at
+        # that point: the rest of the queue as pending, then "open klang" again.
+        with LOCK:
+            q = STATE["devices"].get(STATE["echo_ids"].get(device))
+            if not q or q["idx"] >= len(q["songs"]):
+                return 409, {"error": "nothing playing there"}
+            try:
+                offset_ms = max(0, int(data.get("position_ms") or 0))
+            except (TypeError, ValueError):
+                return 400, {"error": "position_ms is a number"}
+            STATE["pending"] = {"songs": q["songs"][q["idx"]:], "device": device, "offset_ms": offset_ms,
+                                "expires": time.time() + config.PENDING_TTL}
+            save_state()
+        error = ha_webhook({"device": device, "queued": True})
+        if error:
+            return 502, {"error": f"Home Assistant: {error}"}
+        return 200, {"ok": True}
     payload = {"device": device, "action": action}
     if action == "volume":
         try:

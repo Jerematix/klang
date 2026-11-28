@@ -260,6 +260,7 @@ impl Shot {
             speakers_open: false,
             speakers: None,
             casting: None,
+            player_rect: None,
             echo_paused: false,
             echo_now: None,
             echo_poll_at: 0.0,
