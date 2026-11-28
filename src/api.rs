@@ -627,7 +627,8 @@ impl Client {
         let url = self.url("download", &[("id", song_id.to_string())]);
         let mut response = self
             .gate(self.http.get(url))
-            .timeout(std::time::Duration::from_secs(600))
+            // Offline downloads may run long on mobile data.
+            .timeout(std::time::Duration::from_secs(3 * 3600))
             .send()
             .map_err(|error| format!("download: {error}"))?;
         if !response.status().is_success() {
@@ -641,30 +642,116 @@ impl Client {
         Ok(written)
     }
 
-    /// Download a song into `into` chunk by chunk, so it can play while the
-    /// rest is still on its way.
+    /// Download a song into `into` piece by piece, so it can play while the
+    /// rest is still on its way. It asks for 1 MB ranges with a short time
+    /// limit each: a connection that breaks or hangs (Wi-Fi to mobile data in
+    /// the car, a tunnel) costs one retry, not the song. Servers without
+    /// ranges (transcoding) send it whole in one long request. Gives up after
+    /// five minutes without progress.
     pub fn stream_into(&self, song_id: &str, into: &crate::player::Download) {
         use std::io::Read;
-        let result = (|| {
-            let url = self.url("stream", &[("id", song_id.to_string())]);
-            let response = self.gate(self.http.get(url)).send().map_err(|error| format!("stream: {error}"))?;
-            if !response.status().is_success() {
-                return Err(format!("stream: HTTP {}", response.status()));
-            }
-            if let Some(total) = response.content_length() {
-                into.set_total(total);
-            }
-            let mut response = response;
-            let mut chunk = vec![0u8; 64 * 1024];
-            loop {
-                let count = response.read(&mut chunk).map_err(|error| format!("stream: {error}"))?;
-                if count == 0 {
-                    return Ok(());
+        const PIECE: u64 = 1 << 20;
+        let url = self.url("stream", &[("id", song_id.to_string())]);
+        let mut have: u64 = 0;
+        let mut total: Option<u64> = None;
+        // Set once the server ignored a range: then one long request.
+        let mut whole = false;
+        let mut failures = 0u32;
+        let mut last_error = String::new();
+        let mut progress_at = std::time::Instant::now();
+        loop {
+            if failures > 0 {
+                if progress_at.elapsed() > Duration::from_secs(300) {
+                    into.finish(Some(last_error));
+                    return;
                 }
-                into.push(&chunk[..count]);
+                std::thread::sleep(Duration::from_secs((1u64 << failures.min(3)).min(8)));
             }
-        })();
-        into.finish(result.err());
+            let mut request = self.gate(self.http.get(&url));
+            request = if whole {
+                request.timeout(Duration::from_secs(3 * 3600))
+            } else {
+                request.timeout(Duration::from_secs(45)).header("Range", format!("bytes={have}-{}", have + PIECE - 1))
+            };
+            let mut response = match request.send() {
+                Ok(response) => response,
+                Err(error) => {
+                    last_error = format!("stream: {error}");
+                    failures += 1;
+                    continue;
+                }
+            };
+            let status = response.status();
+            if status.as_u16() == 416 && total.is_some_and(|t| have >= t) {
+                into.finish(None);
+                return;
+            }
+            if !status.is_success() {
+                last_error = format!("stream: HTTP {status}");
+                if status.is_client_error() && ![408, 429].contains(&status.as_u16()) {
+                    into.finish(Some(last_error));
+                    return;
+                }
+                failures += 1;
+                continue;
+            }
+            let ranged = status.as_u16() == 206;
+            if ranged && total.is_none() {
+                // "Content-Range: bytes 0-1048575/7340032"
+                total = response
+                    .headers()
+                    .get("content-range")
+                    .and_then(|value| value.to_str().ok())
+                    .and_then(|value| value.rsplit('/').next())
+                    .and_then(|value| value.trim().parse().ok());
+                if let Some(total) = total {
+                    into.set_total(total);
+                }
+            }
+            if !ranged {
+                whole = true;
+                if have == 0 {
+                    if let Some(length) = response.content_length() {
+                        into.set_total(length);
+                    }
+                }
+            }
+            // A whole answer starts at the beginning again: skip what is here.
+            let mut skip = if ranged { 0 } else { have };
+            let mut chunk = vec![0u8; 64 * 1024];
+            let broke = loop {
+                match response.read(&mut chunk) {
+                    Ok(0) => break false,
+                    Ok(count) => {
+                        let mut part = &chunk[..count];
+                        if skip > 0 {
+                            let drop = (skip as usize).min(part.len());
+                            part = &part[drop..];
+                            skip -= drop as u64;
+                        }
+                        if !part.is_empty() {
+                            into.push(part);
+                            have += part.len() as u64;
+                            progress_at = std::time::Instant::now();
+                            failures = 0;
+                        }
+                    }
+                    Err(error) => {
+                        last_error = format!("stream: {error}");
+                        break true;
+                    }
+                }
+            };
+            if broke {
+                failures += 1;
+                continue;
+            }
+            let complete = if ranged { total.is_none_or(|total| have >= total) } else { true };
+            if complete {
+                into.finish(None);
+                return;
+            }
+        }
     }
 
     /// A picture of the artist. Navidrome's own agents first (getArtistInfo2),
