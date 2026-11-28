@@ -41,8 +41,9 @@ pub struct Item {
     pub artist: String,
     pub album: String,
     pub duration: u64,
-    /// The cover's file on disk, if it was loaded once.
-    pub cover: Option<std::path::PathBuf>,
+    /// The cover's id on the server, and where it is (or will be) kept on disk.
+    pub cover_id: String,
+    pub cover: std::path::PathBuf,
 }
 
 /// Starts fetching a song by id and hands back its download.
@@ -258,6 +259,8 @@ fn run(rx: Receiver<Command>, shared: Arc<Mutex<PlayerState>>, shared_current: A
     let mut pending: Option<(Item, Arc<Download>)> = None;
     // The next song, fetched ahead half a minute before the end.
     let mut ahead: Option<(String, Arc<Download>)> = None;
+    // The lock screen hears where we are every few seconds, so it never drifts.
+    let mut told = std::time::Instant::now();
 
     loop {
         let wait = if pending.is_some() { 100 } else { 250 };
@@ -355,6 +358,13 @@ fn run(rx: Receiver<Command>, shared: Arc<Mutex<PlayerState>>, shared_current: A
         let mut state = shared.lock().unwrap();
         if state.active {
             state.elapsed = sink.get_pos().as_secs();
+            if told.elapsed() >= Duration::from_secs(5) {
+                told = std::time::Instant::now();
+                let (elapsed, playing) = (state.elapsed, !state.paused);
+                drop(state);
+                tell(&notify, current.as_ref(), elapsed, playing);
+                state = shared.lock().unwrap();
+            }
             if sink.empty() {
                 // It ran out: the next one, without waiting for the app.
                 state.active = false;

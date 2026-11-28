@@ -2724,14 +2724,14 @@ impl App {
 
     /// A song as the player knows it, with its cover file for the lock screen.
     fn item_of(&self, song: &Song) -> Item {
-        let cover = picture_cache_path(&self.settings.base, &song.cover_art);
         Item {
             id: song.id.clone(),
             title: song.title.clone(),
             artist: song.artist.clone(),
             album: song.album.clone(),
             duration: song.duration,
-            cover: cover.exists().then_some(cover),
+            cover_id: song.cover_art.clone(),
+            cover: picture_cache_path(&self.settings.base, &song.cover_art),
         }
     }
 
@@ -2757,12 +2757,32 @@ impl App {
             download
         });
         let repaint = ctx.clone();
+        #[cfg(target_os = "ios")]
+        let (client, artwork) = (self.client.clone(), std::sync::Mutex::new((String::new(), Vec::<u8>::new())));
         let notify: player::Notify = Arc::new(move |item: Option<&Item>, elapsed: u64, playing: bool| {
             #[cfg(target_os = "ios")]
             match item {
                 Some(item) => {
-                    let cover = item.cover.as_ref().and_then(|path| std::fs::read(path).ok()).filter(|bytes| !bytes.is_empty());
-                    now_playing::show(Some((&item.title, &item.artist, &item.album, item.duration)), elapsed, playing, cover.as_deref());
+                    // The cover: kept from last time, else from disk, else
+                    // fetched now (a song the screen never showed).
+                    let mut kept = artwork.lock().unwrap();
+                    if kept.0 != item.cover_id {
+                        let bytes = std::fs::read(&item.cover)
+                            .ok()
+                            .filter(|bytes| !bytes.is_empty())
+                            .or_else(|| {
+                                let bytes = client.as_ref()?.cover(&item.cover_id, 600).ok()?;
+                                if let Some(dir) = item.cover.parent() {
+                                    let _ = std::fs::create_dir_all(dir);
+                                }
+                                let _ = std::fs::write(&item.cover, &bytes);
+                                Some(bytes)
+                            })
+                            .unwrap_or_default();
+                        *kept = (item.cover_id.clone(), bytes);
+                    }
+                    let cover = (!kept.1.is_empty()).then_some(kept.1.as_slice());
+                    now_playing::show(Some((&item.title, &item.artist, &item.album, item.duration)), elapsed, playing, cover);
                 }
                 None => now_playing::show(None, 0, false, None),
             }
