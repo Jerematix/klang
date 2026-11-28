@@ -207,6 +207,8 @@ fn cover_png(seed: u32) -> Vec<u8> {
 
 impl Shot {
     fn new(size: egui::Vec2) -> Self {
+        // German, as the screenshots always were; `preview_english` switches.
+        crate::i18n::TEST_LANG.with(|lang| lang.set(Some(crate::i18n::Lang::De)));
         let ctx = egui::Context::default();
         ctx.set_pixels_per_point(2.0);
         let (tx, rx) = channel();
@@ -526,6 +528,8 @@ impl Shot {
         app.forward.clear();
         app.hearts.clear();
         app.speakers_open = false;
+        app.settings_open = false;
+        app.sheet = None;
         app.catalogue = None;
         app.recent.clear();
         app.wishes.clear();
@@ -940,4 +944,93 @@ fn preview_phone() {
     shot.app.songs = tracks();
     shot.app.sheet = Some((tracks()[3].clone(), false));
     shot.shot("37-phone-sheet", None);
+}
+
+/// The phone in English, where the longer words have the least room.
+#[test]
+fn preview_english() {
+    let mut shot = Shot::new(PHONE);
+    crate::i18n::TEST_LANG.with(|lang| lang.set(Some(crate::i18n::Lang::En)));
+    let all = library();
+
+    let app = shot.scene(PHONE);
+    app.logged_in = false;
+    app.show_gateway = true;
+    app.login_error = Some(format!("{}: Server", crate::i18n::t(Key::PleaseFill)));
+    shot.shot("40-en-phone-login", None);
+
+    shot.scene(PHONE);
+    shot.covers(&ids(&album_ids(&all)));
+    shot.app.albums = all.clone();
+    shot.app.recent = vec![
+        api::Recent { kind: "favorites".into(), id: "favorites".into(), name: "Lieblingssongs".into(), cover: String::new() },
+        api::Recent { kind: "album".into(), id: "al-1".into(), name: "K.O.O.K".into(), cover: "cover-al-1".into() },
+    ];
+    shot.app.now_playing = Some(tracks()[2].clone());
+    shot.app.queue = tracks();
+    shot.playing = Some(true);
+    shot.shot("41-en-phone-albums", None);
+
+    shot.scene(PHONE);
+    shot.covers(&ids(&album_ids(&all)));
+    shot.app.view = View::Album { id: "al-1".into() };
+    shot.app.album = Some(all[0].clone());
+    shot.app.songs = tracks();
+    shot.app.sheet = Some((tracks()[3].clone(), true));
+    shot.shot("42-en-phone-sheet", None);
+
+    shot.scene(PHONE);
+    shot.covers(&ids(&album_ids(&all)));
+    shot.app.view = View::NowPlaying;
+    shot.app.now_playing = Some(tracks()[2].clone());
+    shot.app.queue = tracks();
+    shot.playing = Some(true);
+    shot.shot("43-en-phone-now-playing", None);
+
+    shot.scene(PHONE);
+    shot.covers(&ids(&album_ids(&all)));
+    shot.app.view = View::Queue;
+    shot.app.now_playing = Some(tracks()[2].clone());
+    shot.app.queue = tracks()[..3].to_vec();
+    shot.shot("44-en-phone-queue", None);
+
+    shot.scene(PHONE);
+    shot.app.view = View::Downloads;
+    shot.shot("45-en-phone-offline-empty", None);
+
+    shot.scene(PHONE);
+    shot.app.settings_open = true;
+    shot.shot("46-en-phone-settings", None);
+
+    shot.scene(PHONE);
+    shot.app.search = "milky chance".into();
+    shot.app.settings.downloads = true;
+    shot.app.view = View::Search;
+    let track = |title: &str, album: &str| api::CatalogueTrack {
+        artist: "Milky Chance".into(),
+        title: title.into(),
+        album: album.into(),
+        duration: 200,
+        cover: "https://covers.example/x".into(),
+        ..Default::default()
+    };
+    let _ = shot.app.tx.send(Msg::Cover("url:https://covers.example/x".into(), cover_png(4)));
+    let _ = shot.app.tx.send(Msg::Cover("url:https://pictures.example/mc".into(), photo_png(5)));
+    shot.app.catalogue = Some(api::CatalogueHit {
+        artists: vec![api::CatalogueArtist { id: 1, name: "Milky Chance".into(), picture: "https://pictures.example/mc".into(), fans: 812_000 }],
+        tracks: vec![track("Stolen Dance", "Sadnecessary"), track("Cocoon", "Blossom")],
+    });
+    let wish = |state: &str| api::Request { state: state.into(), kind: "track".into(), ..Default::default() };
+    shot.app.wishes.insert(api::wish_key("Milky Chance", "Cocoon"), wish("loading"));
+    shot.shot("47-en-phone-catalogue", None);
+    shot.app.settings.downloads = false;
+
+    shot.scene(FULL);
+    shot.covers(&ids(&album_ids(&all)));
+    shot.app.view = View::Album { id: "al-1".into() };
+    shot.app.album = Some(all[0].clone());
+    shot.app.songs = tracks();
+    shot.app.now_playing = Some(tracks()[0].clone());
+    shot.app.queue = tracks();
+    shot.shot("48-en-album", None);
 }

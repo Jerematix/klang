@@ -8,6 +8,7 @@
 //! never blocks.
 
 mod api;
+mod i18n;
 #[cfg(target_os = "ios")]
 mod now_playing;
 mod offline;
@@ -29,6 +30,7 @@ use api::{
     CatalogueTrack, Client, Extensions, Header, Lyrics,
     Playlist, Recent, Request, SearchHit, Settings, Song,
 };
+use i18n::{t, Key};
 use player::{Download, Item, Player};
 use speakers::{Control, Echos, Speaker};
 
@@ -733,19 +735,19 @@ fn is_rejection(raw: &str) -> bool {
 /// A failed request in words a listener understands; the raw text stays on hover.
 fn human_error(raw: &str) -> &'static str {
     let lower = raw.to_lowercase();
-    if lower.starts_with("bitte ausfüllen") {
-        "Es fehlen Angaben"
+    if lower.starts_with(&t(Key::PleaseFill).to_lowercase()) {
+        t(Key::DetailsMissing)
     } else if lower.contains("wrong username") || lower.contains("code 40") {
-        "Navidrome: Benutzer oder Passwort falsch"
+        t(Key::WrongLogin)
     } else if lower.contains("http 401") || lower.contains("http 403") {
         // The gate answers before Navidrome when its header or Basic is missing.
-        "Gateway lässt nicht durch: Header (X-Api-Key) prüfen"
+        t(Key::GateRefused)
     } else if lower.contains("http 5") || lower.contains("connect") || lower.contains("timed out") || lower.contains("dns") {
-        "Server nicht erreichbar"
+        t(Key::Unreachable)
     } else if lower.contains("http 404") {
-        "Nicht gefunden"
+        t(Key::NotFound)
     } else {
-        "Anfrage fehlgeschlagen"
+        t(Key::RequestFailed)
     }
 }
 
@@ -774,7 +776,7 @@ fn safe_bottom() -> f32 {
 /// Recent places listed in the sidebar.
 const RECENT_SHOWN: usize = 8;
 
-/// Songs under "Beliebt" on an artist page.
+/// Songs under t(Key::Popular) on an artist page.
 const TOP_SONGS: usize = 5;
 
 /// How many song downloads stay in memory.
@@ -827,11 +829,6 @@ fn shuffled_after(first: &Song, songs: &[Song]) -> Vec<Song> {
     std::iter::once(first.clone()).chain(rest).collect()
 }
 
-/// "3 Alben" or "1 Album".
-fn album_count(count: usize) -> String {
-    format!("{count} {}", if count == 1 { "Album" } else { "Alben" })
-}
-
 /// "45 min" or "1 h 12 min" for a run of tracks.
 fn minutes(seconds: u64) -> String {
     let minutes = seconds / 60;
@@ -842,10 +839,10 @@ fn minutes(seconds: u64) -> String {
     }
 }
 
-/// "12 Titel · 45 min" for a list of tracks.
+/// "12 Titel · 45 min" ("12 tracks · 45 min") for a list of tracks.
 fn track_meta(songs: &[Song]) -> String {
     let total: u64 = songs.iter().map(|song| song.duration).sum();
-    format!("{} Titel · {}", songs.len(), minutes(total))
+    format!("{} · {}", i18n::tracks(songs.len()), minutes(total))
 }
 
 /// Keyboard-focus ring, so a button reached with Tab is visible.
@@ -986,7 +983,7 @@ fn catalogue_row(
         paint_icon(ui.painter(), Icon::Play, icon_at, 15.0, TEXT);
         if !compact {
             let text = egui::Rect::from_min_max(egui::pos2(icon_at.x + 14.0, slot.top()), slot.max);
-            galley_in(ui.painter(), text, text_line(ui, "Abspielen", text.width(), strong(TEXT_SMALL), TEXT, egui::Align::Min), TEXT);
+            galley_in(ui.painter(), text, text_line(ui, t(Key::Play), text.width(), strong(TEXT_SMALL), TEXT, egui::Align::Min), TEXT);
         }
         return if tap.clicked() { CatalogueTap::Action } else { opened };
     }
@@ -998,7 +995,7 @@ fn catalogue_row(
             let spinner = if compact { slot.shrink(12.0) } else { egui::Rect::from_center_size(slot.left_center() + egui::vec2(10.0, 0.0), egui::vec2(16.0, 16.0)) };
             egui::Spinner::new().size(16.0).color(ACCENT).paint_at(ui, spinner);
             if !compact {
-                let label = if wish.state == "loading" { "wird geladen…" } else { "angefragt…" };
+                let label = if wish.state == "loading" { t(Key::Loading) } else { t(Key::Requested) };
                 let text = egui::Rect::from_min_max(egui::pos2(slot.left() + 26.0, slot.top()), slot.max);
                 galley_in(ui.painter(), text, text_line(ui, label, text.width(), font(TEXT_SMALL), TEXT_WEAK, egui::Align::Min), TEXT_WEAK);
             }
@@ -1011,7 +1008,7 @@ fn catalogue_row(
                 stroke(2.0, ACCENT),
             ));
             if !compact {
-                let label = if wish.kind == "artist" { "Lidarr lädt" } else { "auf dem Server" };
+                let label = if wish.kind == "artist" { t(Key::LidarrLoading) } else { t(Key::OnServer) };
                 let text = egui::Rect::from_min_max(egui::pos2(slot.left() + 22.0, slot.top()), slot.max);
                 galley_in(p, text, text_line(ui, label, text.width(), strong(TEXT_SMALL), ACCENT, egui::Align::Min), ACCENT);
             }
@@ -1022,10 +1019,10 @@ fn catalogue_row(
             if compact {
                 paint_icon(ui.painter(), Icon::Reload, slot.center(), 16.0, DANGER);
             } else {
-                let label = format!("nicht gefunden{}", if wish.detail.is_empty() { String::new() } else { format!(" · {}", wish.detail) });
+                let label = format!("{}{}", t(Key::WishNotFound), if wish.detail.is_empty() { String::new() } else { format!(" · {}", wish.detail) });
                 galley_in(p, slot, text_line(ui, &label, slot.width(), font(TEXT_SMALL), DANGER, egui::Align::Min), DANGER);
             }
-            if tap.on_hover_text("Nochmal versuchen").clicked() { CatalogueTap::Action } else { opened }
+            if tap.on_hover_text(t(Key::TryAgain)).clicked() { CatalogueTap::Action } else { opened }
         }
         _ => {
             let tap = ui.interact(slot, response.id.with("wish"), egui::Sense::click());
@@ -1096,13 +1093,14 @@ fn recent_entry(ui: &mut egui::Ui, picture: Option<egui::TextureId>, item: &Rece
     let kind = match item.kind.as_str() {
         "album" => "Album",
         "playlist" => "Playlist",
-        "artist" => "Künstler",
-        _ => "Deine Herzen",
+        "artist" => t(Key::Artist),
+        _ => t(Key::YourHearts),
     };
     let left = thumb.right() + SPACE_S + 2.0;
     let width = (rect.right() - SPACE_S - left).max(10.0);
     let color = if selected { ACCENT } else { TEXT };
-    let name = text_line(ui, &item.name, width, font(TEXT_SMALL + 0.5), color, egui::Align::Min);
+    let shown = if item.kind == "favorites" { t(Key::Favorites) } else { item.name.as_str() };
+    let name = text_line(ui, shown, width, font(TEXT_SMALL + 0.5), color, egui::Align::Min);
     let what = text_line(ui, kind, width, font(TEXT_CAPTION), TEXT_WEAK, egui::Align::Min);
     let top = rect.center().y - (name.size().y + what.size().y) / 2.0;
     let height = name.size().y;
@@ -1130,7 +1128,7 @@ fn speaker_row(ui: &mut egui::Ui, name: &str, kind: &str, active: bool) -> egui:
     response
 }
 
-/// A small text action, e.g. "+ Header hinzufügen".
+/// A small text action, e.g. t(Key::AddHeader).
 fn quiet_link(ui: &mut egui::Ui, label: &str) -> egui::Response {
     let response = ui.add(
         egui::Label::new(egui::RichText::new(label).size(TEXT_SMALL).color(ACCENT)).sense(egui::Sense::click()),
@@ -1178,7 +1176,7 @@ fn section_label(ui: &mut egui::Ui, text: &str) {
     ));
 }
 
-/// A heading inside a view, e.g. "Beliebt" on an artist page.
+/// A heading inside a view, e.g. t(Key::Popular) on an artist page.
 fn section_heading(ui: &mut egui::Ui, title: &str) {
     ui.add(egui::Label::new(egui::RichText::new(title).font(strong(TEXT_TITLE + 4.0)).color(TEXT)));
     ui.add_space(SPACE_S);
@@ -1554,8 +1552,8 @@ fn song_header(ui: &mut egui::Ui, cells: &Cells) {
         galley_in(p, rect, galley, text_faint());
     };
     caption("#", cell((0.0, INDEX_WIDTH - SPACE_M)), egui::Align::Max);
-    caption("Titel", cell(cells.title), egui::Align::Min);
-    for (column, label) in [(cells.artist, "Künstler"), (cells.album, "Album")] {
+    caption(t(Key::Title), cell(cells.title), egui::Align::Min);
+    for (column, label) in [(cells.artist, t(Key::Artist)), (cells.album, "Album")] {
         if let Some(column) = column {
             caption(label, cell(column), egui::Align::Min);
         }
@@ -1618,7 +1616,7 @@ fn artist_row(ui: &mut egui::Ui, artist: &Artist, width: f32, picture: Option<eg
     let left = rect.left() + SPACE_S + 40.0 + SPACE_M;
     let width = rect.right() - SPACE_M - left;
     let name = text_line(ui, &artist.name, width, strong(TEXT_BODY - 0.5), TEXT, egui::Align::Min);
-    let count = text_line(ui, &album_count(artist.album_count), width, font(TEXT_SMALL), TEXT_WEAK, egui::Align::Min);
+    let count = text_line(ui, &i18n::albums(artist.album_count), width, font(TEXT_SMALL), TEXT_WEAK, egui::Align::Min);
     let top = rect.center().y - (name.size().y + 2.0 + count.size().y) / 2.0;
     let name_height = name.size().y;
     p.galley(egui::pos2(left, top), name, TEXT);
@@ -1700,7 +1698,7 @@ fn login_input(ui: &mut egui::Ui, value: &mut String, secret: bool, hint: &str) 
             native_text::Kind::Password
         } else if hint.starts_with("http") {
             native_text::Kind::Url
-        } else if hint.contains("Benutzer") {
+        } else if hint == t(Key::UserHint) {
             native_text::Kind::Username
         } else {
             native_text::Kind::Plain
@@ -1717,7 +1715,7 @@ fn login_input(ui: &mut egui::Ui, value: &mut String, secret: bool, hint: &str) 
 }
 
 /// Android: egui's text fields have no paste menu there, so the field last
-/// tapped gets an "Einfügen" link under it that inserts the system clipboard.
+/// tapped gets an t(Key::Paste) link under it that inserts the system clipboard.
 /// It stays after the field loses focus, because tapping it takes the focus.
 #[cfg(target_os = "android")]
 fn paste_offer(ui: &mut egui::Ui, field: &egui::Response, value: &mut String) {
@@ -1728,7 +1726,7 @@ fn paste_offer(ui: &mut egui::Ui, field: &egui::Response, value: &mut String) {
     if ui.ctx().data(|d| d.get_temp::<egui::Id>(key)) != Some(field.id) {
         return;
     }
-    if quiet_link(ui, "Einfügen").clicked() {
+    if quiet_link(ui, t(Key::Paste)).clicked() {
         if let Some(text) = system_clipboard() {
             value.push_str(text.trim());
         }
@@ -1778,7 +1776,7 @@ fn system_clipboard() -> Option<String> {
     text.ok().flatten()
 }
 
-/// Header rows (name and value, a × to remove, "+ Header hinzufügen"), for
+/// Header rows (name and value, a × to remove, t(Key::AddHeader)), for
 /// the gate in front of a server. `offer_row` puts an empty row up when there
 /// is none. Returns `true` when Enter was pressed in a field.
 fn header_editor(ui: &mut egui::Ui, headers: &mut Vec<Header>, caption: &str, offer_row: bool) -> bool {
@@ -1798,11 +1796,11 @@ fn header_editor(ui: &mut egui::Ui, headers: &mut Vec<Header>, caption: &str, of
                 submit |= login_input(ui, &mut header.name, false, "X-Api-Key");
             });
             ui.allocate_ui_with_layout(egui::vec2(full - name_width, CONTROL), egui::Layout::top_down(egui::Align::Min), |ui| {
-                submit |= login_input(ui, &mut header.value, true, "Wert");
+                submit |= login_input(ui, &mut header.value, true, t(Key::Value));
             });
             // The last empty row has nothing to remove.
             let removable = rows > 1 || !header.name.is_empty() || !header.value.is_empty();
-            if removable && icon_button(ui, Icon::Close, "Header entfernen").clicked() {
+            if removable && icon_button(ui, Icon::Close, t(Key::RemoveHeader)).clicked() {
                 remove = Some(index);
             }
         });
@@ -1810,7 +1808,7 @@ fn header_editor(ui: &mut egui::Ui, headers: &mut Vec<Header>, caption: &str, of
     if let Some(index) = remove {
         headers.remove(index);
     }
-    if quiet_link(ui, "+ Header hinzufügen").clicked() {
+    if quiet_link(ui, t(Key::AddHeader)).clicked() {
         headers.push(Header::default());
     }
     submit
@@ -1857,7 +1855,7 @@ struct App {
     artists: Vec<Artist>,
     albums: Vec<Album>,
     artist_albums: Vec<Album>,
-    /// "Beliebt" on the artist page.
+    /// t(Key::Popular) on the artist page.
     artist_top: Vec<Song>,
     album: Option<Album>,
     songs: Vec<Song>,
@@ -1989,6 +1987,7 @@ impl App {
             .unwrap_or_else(|| Settings { downloads: true, ..Settings::default() });
         let mut settings = settings;
         settings.migrate();
+        i18n::set(settings.language.lang());
         let (tx, rx) = channel();
         let gateway = settings.has_gate();
         let mut app = Self {
@@ -2093,15 +2092,15 @@ impl App {
     fn connect(&mut self, ctx: &egui::Context) {
         let missing: Vec<&str> = [
             (self.settings.base.trim().is_empty(), "Server"),
-            (self.settings.user.trim().is_empty(), "Benutzer"),
-            (self.settings.password.is_empty(), "Passwort"),
+            (self.settings.user.trim().is_empty(), t(Key::User)),
+            (self.settings.password.is_empty(), t(Key::Password)),
         ]
         .into_iter()
         .filter_map(|(empty, name)| empty.then_some(name))
         .collect();
         if !missing.is_empty() {
             self.logged_in = false;
-            self.login_error = Some(format!("Bitte ausfüllen: {}", missing.join(", ")));
+            self.login_error = Some(i18n::please_fill(&missing.join(", ")));
             return;
         }
         self.save_settings();
@@ -2330,7 +2329,7 @@ impl App {
             Ok(albums) => Msg::ArtistAlbums(albums),
             Err(error) => Msg::Error(error),
         });
-        // What the catalogue has of them beyond the library, for "Mehr im Katalog".
+        // What the catalogue has of them beyond the library, for t(Key::MoreInCatalogue).
         if self.settings.downloads {
             let wanted = name.to_owned();
             self.spawn(ctx, move |client| {
@@ -2391,7 +2390,7 @@ impl App {
             Some(position) => {
                 self.queue.insert(position + 1, song.clone());
                 self.queue_source.push(song.clone());
-                self.notice = Some(format!("Als Nächstes: {}", song.title));
+                self.notice = Some(i18n::up_next(&song.title));
             }
             None => self.play_from(ctx, std::slice::from_ref(song), 0),
         }
@@ -2402,7 +2401,7 @@ impl App {
         if self.queue_position().is_some() {
             self.queue.push(song.clone());
             self.queue_source.push(song.clone());
-            self.notice = Some(format!("In der Warteschlange: {}", song.title));
+            self.notice = Some(i18n::queued(&song.title));
         } else {
             self.play_from(ctx, std::slice::from_ref(song), 0);
         }
@@ -2414,19 +2413,19 @@ impl App {
             Some(position) => self.queue[position + 1..].to_vec(),
             None => Vec::new(),
         };
-        view_heading(ui, "Warteschlange", (!upcoming.is_empty()).then(|| upcoming.len().to_string()));
+        view_heading(ui, t(Key::Queue), (!upcoming.is_empty()).then(|| upcoming.len().to_string()));
         let Some(now) = self.now_playing.clone() else {
             empty_state(
                 ui,
                 Icon::Queue,
-                "Nichts in der Warteschlange",
-                "Spiel ein Album oder eine Playlist, oder wähle per Rechtsklick „Als Nächstes spielen“.",
+                t(Key::QueueEmpty),
+                t(Key::QueueEmptyHint),
             );
             return;
         };
         let columns = if ui.available_width() < NARROW { Columns { artist: false, album: false } } else { Columns::BOTH };
         let cells = cells(ui.available_width(), columns);
-        section_heading(ui, "Läuft gerade");
+        section_heading(ui, t(Key::NowPlaying));
         song_header(ui, &cells);
         ui.spacing_mut().item_spacing.y = 0.0;
         match self.song_row(ui, &now, &cells, true) {
@@ -2436,13 +2435,13 @@ impl App {
         }
         ui.add_space(SPACE_XL);
         ui.horizontal(|ui| {
-            section_heading(ui, "Als Nächstes");
+            section_heading(ui, t(Key::UpNext));
             if self.shuffle {
-                ui.add(egui::Label::new(egui::RichText::new("· zufällig").size(TEXT_SMALL).color(ACCENT)));
+                ui.add(egui::Label::new(egui::RichText::new(t(Key::Shuffled)).size(TEXT_SMALL).color(ACCENT)));
             }
             if !upcoming.is_empty() {
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if quiet_link(ui, "Leeren").clicked() {
+                    if quiet_link(ui, t(Key::Clear)).clicked() {
                         if let Some(position) = self.queue_position() {
                             self.queue.truncate(position + 1);
                         }
@@ -2452,7 +2451,7 @@ impl App {
         });
         if upcoming.is_empty() {
             ui.add(egui::Label::new(
-                egui::RichText::new("Danach ist Schluss. Rechtsklick auf einen Titel: „Zur Warteschlange hinzufügen“.")
+                egui::RichText::new(t(Key::QueueEndHint))
                     .color(TEXT_WEAK),
             ));
             return;
@@ -2508,7 +2507,7 @@ impl App {
             View::Favorites => Some(Recent {
                 kind: "favorites".into(),
                 id: "favorites".into(),
-                name: "Lieblingssongs".into(),
+                name: t(Key::Favorites).into(),
                 cover: String::new(),
             }),
             _ => None,
@@ -2563,11 +2562,11 @@ impl App {
         };
     }
 
-    /// "Alles abspielen" and a round "Zufällig" next to it.
+    /// t(Key::PlayAll) and a round "Zufällig" next to it.
     fn play_buttons(&mut self, ctx: &egui::Context, ui: &mut egui::Ui, songs: &[Song]) {
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = SPACE_S;
-            if accent_button(ui, Some(Icon::Play), "Alles abspielen", 168.0).clicked() {
+            if accent_button(ui, Some(Icon::Play), t(Key::PlayAll), 168.0).clicked() {
                 self.shuffle = false;
                 self.play_from(ctx, songs, 0);
             }
@@ -2582,7 +2581,7 @@ impl App {
             );
             paint_icon(ui.painter(), Icon::Shuffle, rect.center(), ICON, if hovered { TEXT } else { TEXT_WEAK });
             focus_ring(ui, rect, BUTTON_RADIUS, &response);
-            if response.on_hover_text("Zufällig abspielen").clicked() {
+            if response.on_hover_text(t(Key::ShufflePlay)).clicked() {
                 self.shuffle_play(ctx, songs);
             }
             self.device_button(ctx, ui, songs);
@@ -2610,7 +2609,7 @@ impl App {
             paint_icon(ui.painter(), Icon::Download, rect.center(), ICON, color);
         }
         focus_ring(ui, rect, BUTTON_RADIUS, &response);
-        let tip = if all { "Vom Gerät löschen" } else { "Aufs Gerät laden (offline hören)" };
+        let tip = if all { t(Key::RemoveFromDevice) } else { t(Key::SaveToDeviceHint) };
         if response.on_hover_text(tip).clicked() {
             if all {
                 let ids: Vec<String> = songs.iter().map(|song| song.id.clone()).collect();
@@ -2660,7 +2659,7 @@ impl App {
     /// there.
     fn lyrics_view(&mut self, ctx: &egui::Context, ui: &mut egui::Ui) {
         let Some(song) = self.now_playing.clone() else {
-            empty_state(ui, Icon::Lyrics, "Nichts läuft", "Spiel einen Song, dann steht hier sein Text.");
+            empty_state(ui, Icon::Lyrics, t(Key::NothingPlaying), t(Key::LyricsHint));
             return;
         };
         self.ensure_lyrics(ctx);
@@ -2669,11 +2668,11 @@ impl App {
         ui.add_space(SPACE_XL);
         let words = match self.lyrics.as_ref().and_then(|(_, words)| words.clone()) {
             None => {
-                loading_state(ui, "Songtext wird gesucht…");
+                loading_state(ui, t(Key::LookingForLyrics));
                 return;
             }
             Some(words) if words.is_empty() => {
-                empty_state(ui, Icon::Lyrics, "Kein Songtext gefunden", "Weder dein Server noch LRCLIB kennen den Text zu diesem Song.");
+                empty_state(ui, Icon::Lyrics, t(Key::NoLyrics), t(Key::NoLyricsHint));
                 return;
             }
             Some(words) => words,
@@ -2714,23 +2713,23 @@ impl App {
             }
         }
         ui.add_space(SPACE_XL);
-        ui.add(egui::Label::new(egui::RichText::new(format!("Songtext: {}", words.source)).size(TEXT_SMALL).color(TEXT_WEAK)));
+        ui.add(egui::Label::new(egui::RichText::new(i18n::lyrics_from(&words.source)).size(TEXT_SMALL).color(TEXT_WEAK)));
     }
 
     fn downloads_view(&mut self, ctx: &egui::Context, ui: &mut egui::Ui) {
         let songs = self.offline.songs();
-        view_heading(ui, "Auf diesem Gerät", Some(songs.len().to_string()));
+        view_heading(ui, t(Key::OnThisDevice), Some(songs.len().to_string()));
         let (waiting, error) = self.offline.progress();
         let mut line = format!("{:.0} MB", self.offline.size() as f64 / 1_000_000.0);
         if waiting > 0 {
-            line.push_str(&format!(" · {waiting} werden geladen"));
+            line.push_str(&i18n::downloading(waiting));
         }
         // "0 MB" over an empty page says nothing.
         if !songs.is_empty() || waiting > 0 {
             ui.add(egui::Label::new(egui::RichText::new(line).size(TEXT_SMALL).color(TEXT_WEAK)));
         }
         if let Some(error) = error {
-            ui.add(egui::Label::new(egui::RichText::new(format!("Fehlgeschlagen: {}", human_error(&error))).size(TEXT_SMALL).color(TEXT_WEAK)))
+            ui.add(egui::Label::new(egui::RichText::new(i18n::failed(human_error(&error))).size(TEXT_SMALL).color(TEXT_WEAK)))
                 .on_hover_text(error);
         }
         ui.add_space(SPACE_M);
@@ -2738,8 +2737,8 @@ impl App {
             empty_state(
                 ui,
                 Icon::Download,
-                "Noch nichts auf dem Gerät",
-                "Tipp bei einem Album oder einer Playlist auf den Pfeil, bei einem Song aufs „…“-Menü. Was hier liegt, spielt auch ohne Netz.",
+                t(Key::NothingOnDevice),
+                t(Key::OfflineHint),
             );
             return;
         }
@@ -2817,7 +2816,7 @@ impl App {
                         download.push(&bytes);
                         download.finish(None);
                     }
-                    Err(error) => download.finish(Some(format!("Datei auf dem Gerät: {error}"))),
+                    Err(error) => download.finish(Some(i18n::device_file_error(&error.to_string()))),
                 }
                 ctx.request_repaint();
             });
@@ -3181,7 +3180,7 @@ impl App {
                     self.reconnect_tries += 1;
                     let wait = (5.0 * self.reconnect_tries as f64).min(60.0);
                     self.reconnect_at = Some(ctx.input(|i| i.time) + wait);
-                    self.status = Some(format!("{} · neuer Versuch in {wait:.0} s", human_error(&error)));
+                    self.status = Some(i18n::retry_in(human_error(&error), wait));
                 }
                 Msg::History(recent) => self.recent = recent,
                 Msg::CatalogueArtistPage(id, Ok(page)) => {
@@ -3271,14 +3270,14 @@ impl App {
                         }
                     }
                     if let Some(title) = arrived.first() {
-                        self.notice = Some(format!("„{title}“ ist jetzt auf dem Server"));
+                        self.notice = Some(i18n::arrived(title));
                         // New songs show up in the library results once Navidrome saw them.
                         self.refresh_search_at = Some(ctx.input(|i| i.time) + 4.0);
                     }
                 }
                 Msg::Speakers(found) => self.speakers = Some(found),
                 Msg::Cast(Ok(speaker)) => {
-                    self.notice = Some(format!("Spielt gleich auf {}", speaker.name));
+                    self.notice = Some(i18n::casting_to(&speaker.name));
                     self.casting = Some(speaker);
                     self.echo_paused = false;
                     self.echo_now = None;
@@ -3446,12 +3445,12 @@ impl App {
             .show(ctx, |ui| {
                 ui.horizontal_centered(|ui| {
                     ui.spacing_mut().item_spacing.x = SPACE_XS;
-                    if !self.back.is_empty() && history_button(ui, Icon::Back, "Zurück", true).clicked() {
+                    if !self.back.is_empty() && history_button(ui, Icon::Back, t(Key::Back), true).clicked() {
                         self.travel(ctx, -1);
                     }
                     self.search_field(ctx, ui);
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        let gear = history_button(ui, Icon::Settings, "Einstellungen", true);
+                        let gear = history_button(ui, Icon::Settings, t(Key::Settings), true);
                         if gear.clicked() {
                             self.settings_open = !self.settings_open;
                         }
@@ -3481,27 +3480,27 @@ impl App {
                 close |= response.clicked();
             });
         let hearted = self.hearts.contains(&song.id);
-        let mut actions: Vec<(Icon, &str, &str)> = vec![(Icon::Next, "Als Nächstes spielen", "next")];
+        let mut actions: Vec<(Icon, &str, &str)> = vec![(Icon::Next, t(Key::PlayNext), "next")];
         if self.offline.has(&song.id) {
-            actions.push((Icon::Download, "Vom Gerät löschen", "offline-remove"));
+            actions.push((Icon::Download, t(Key::RemoveFromDevice), "offline-remove"));
         } else if !self.offline.pending(&song.id) {
-            actions.push((Icon::Download, "Aufs Gerät laden", "offline-add"));
+            actions.push((Icon::Download, t(Key::SaveToDevice), "offline-add"));
         }
         if queued {
-            actions.push((Icon::Close, "Aus der Warteschlange entfernen", "remove"));
+            actions.push((Icon::Close, t(Key::RemoveFromQueue), "remove"));
         } else {
-            actions.push((Icon::Queue, "Zur Warteschlange hinzufügen", "enqueue"));
+            actions.push((Icon::Queue, t(Key::AddToQueue), "enqueue"));
         }
         actions.push(if hearted {
-            (Icon::Heart, "Herz entfernen", "heart")
+            (Icon::Heart, t(Key::Unheart), "heart")
         } else {
-            (Icon::HeartOutline, "Herz geben", "heart")
+            (Icon::HeartOutline, t(Key::Heart), "heart")
         });
         if !song.album_id.is_empty() {
-            actions.push((Icon::Albums, "Zum Album", "album"));
+            actions.push((Icon::Albums, t(Key::GoToAlbum), "album"));
         }
         if !song.artist_id.is_empty() {
-            actions.push((Icon::Artists, "Zum Künstler", "artist"));
+            actions.push((Icon::Artists, t(Key::GoToArtist), "artist"));
         }
         let height = 76.0 + actions.len() as f32 * 56.0 + safe_bottom() + SPACE_L;
         let mut chosen = None;
@@ -3640,12 +3639,12 @@ impl App {
 
     fn phone_tabs(&mut self, ctx: &egui::Context, ui: &mut egui::Ui, rect: egui::Rect) {
         let tabs = [
-            (Icon::Albums, "Alben", View::Albums),
-            (Icon::Artists, "Künstler", View::Artists),
-            (Icon::Search, "Suche", View::Search),
+            (Icon::Albums, t(Key::Albums), View::Albums),
+            (Icon::Artists, t(Key::Artists), View::Artists),
+            (Icon::Search, t(Key::Search), View::Search),
             (Icon::Playlists, "Playlists", View::Playlists),
-            (Icon::Heart, "Herzen", View::Favorites),
-            (Icon::Download, "Geladen", View::Downloads),
+            (Icon::Heart, t(Key::TabHearts), View::Favorites),
+            (Icon::Download, t(Key::TabOffline), View::Downloads),
         ];
         let width = rect.width() / tabs.len() as f32;
         for (index, (icon, label, target)) in tabs.into_iter().enumerate() {
@@ -3668,7 +3667,7 @@ impl App {
     /// The full-screen player: big cover, title, heart, the transport.
     fn now_playing_view(&mut self, ctx: &egui::Context, ui: &mut egui::Ui) {
         let Some(song) = self.now_playing.clone() else {
-            empty_state(ui, Icon::Note, "Nichts läuft", "Tipp auf einen Titel, um ihn zu spielen.");
+            empty_state(ui, Icon::Note, t(Key::NothingPlaying), t(Key::TapToPlay));
             return;
         };
         self.ensure_cover(ctx, &song.cover_art);
@@ -3714,18 +3713,18 @@ impl App {
         let gap = (side - CONTROL * buttons - SPACE_S * (buttons - 1.0)) / (buttons - 1.0);
         ui.horizontal(|ui| {
             ui.add_space((width - side) / 2.0);
-            if icon_button(ui, Icon::Queue, "Warteschlange").clicked() {
+            if icon_button(ui, Icon::Queue, t(Key::Queue)).clicked() {
                 self.navigate(ctx, View::Queue);
             }
             ui.add_space(gap);
-            if icon_button(ui, Icon::Lyrics, "Songtext").clicked() {
+            if icon_button(ui, Icon::Lyrics, t(Key::Lyrics)).clicked() {
                 self.navigate(ctx, View::Lyrics);
             }
             if !echo {
                 return;
             }
             ui.add_space(gap);
-            let cast = icon_button(ui, Icon::Cast, "Auf Lautsprecher abspielen");
+            let cast = icon_button(ui, Icon::Cast, t(Key::PlayOnSpeaker));
             if cast.clicked() {
                 self.speakers_open = !self.speakers_open;
                 if self.speakers_open {
@@ -3810,7 +3809,7 @@ impl App {
         paint_logo(ui.painter(), egui::pos2(brand.center().x - width / 2.0, brand.center().y), tile);
         ui.vertical_centered(|ui| {
             ui.add(egui::Label::new(
-                egui::RichText::new("Navidrome / Subsonic verbinden").color(TEXT_WEAK),
+                egui::RichText::new(t(Key::ConnectTitle)).color(TEXT_WEAK),
             ));
         });
 
@@ -3818,8 +3817,8 @@ impl App {
         ui.add_space(SPACE_XL);
         submit |= login_field(ui, "Server", base, false, "https://music.example.org");
         ui.columns(2, |halves| {
-            submit |= login_field(&mut halves[0], "Benutzer", user, false, "Navidrome-Benutzer");
-            submit |= login_field(&mut halves[1], "Passwort", password, true, "••••••••");
+            submit |= login_field(&mut halves[0], t(Key::User), user, false, t(Key::UserHint));
+            submit |= login_field(&mut halves[1], t(Key::Password), password, true, "••••••••");
         });
 
         // The gateway is rarely needed, so it stays folded until asked for.
@@ -3850,11 +3849,11 @@ impl App {
         }
         if open {
             ui.add_space(SPACE_XS);
-            submit |= header_editor(ui, headers, "Header", true);
+            submit |= header_editor(ui, headers, t(Key::Headers), true);
             ui.add_space(SPACE_S);
             ui.columns(2, |halves| {
-                submit |= login_field(&mut halves[0], "Basic-Auth-Benutzer", basic_user, false, "");
-                submit |= login_field(&mut halves[1], "Basic-Auth-Passwort", basic_password, true, "");
+                submit |= login_field(&mut halves[0], t(Key::BasicUser), basic_user, false, "");
+                submit |= login_field(&mut halves[1], t(Key::BasicPassword), basic_password, true, "");
             });
         }
         if let Some(error) = &self.login_error {
@@ -3879,7 +3878,7 @@ impl App {
             });
         }
         ui.add_space(SPACE_XL);
-        submit |= accent_button(ui, None, "Verbinden", ui.available_width()).clicked();
+        submit |= accent_button(ui, None, t(Key::Connect), ui.available_width()).clicked();
         if submit {
             self.logged_in = true;
             self.trying_new_login = true;
@@ -3904,14 +3903,14 @@ impl App {
                 paint_logo_dancing(ui.painter(), brand.left_center() + egui::vec2(SPACE_S, 0.0), 24.0, time);
 
                 ui.add_space(SPACE_M);
-                section_label(ui, "Bibliothek");
+                section_label(ui, t(Key::Library));
                 ui.add_space(SPACE_XS);
                 let entries = [
-                    (Icon::Albums, "Alben", View::Albums),
-                    (Icon::Artists, "Künstler", View::Artists),
+                    (Icon::Albums, t(Key::Albums), View::Albums),
+                    (Icon::Artists, t(Key::Artists), View::Artists),
                     (Icon::Playlists, "Playlists", View::Playlists),
-                    (Icon::Heart, "Lieblingssongs", View::Favorites),
-                    (Icon::Download, "Auf diesem Gerät", View::Downloads),
+                    (Icon::Heart, t(Key::Favorites), View::Favorites),
+                    (Icon::Download, t(Key::OnThisDevice), View::Downloads),
                 ];
                 for (icon, label, target) in entries {
                     let selected =
@@ -3931,7 +3930,7 @@ impl App {
                         // What was played from lately, a step back into it.
                         if !recent.is_empty() {
                             ui.add_space(SPACE_L);
-                            section_label(ui, "Zuletzt gehört");
+                            section_label(ui, t(Key::RecentlyPlayed));
                             ui.add_space(SPACE_XS);
                             for item in recent.iter().take(RECENT_SHOWN) {
                                 self.ensure_cover(ctx, &item.cover);
@@ -3943,7 +3942,7 @@ impl App {
                             }
                         }
                         ui.add_space(SPACE_L);
-                        section_label(ui, "Meine Playlists");
+                        section_label(ui, t(Key::MyPlaylists));
                         ui.add_space(SPACE_XS);
                         for playlist in &playlists {
                             let selected = matches!(&view, View::Playlist { id, .. } if *id == playlist.id);
@@ -3954,7 +3953,7 @@ impl App {
                         if ready && playlists.is_empty() {
                             ui.add_space(SPACE_XS);
                             ui.add(egui::Label::new(
-                                egui::RichText::new("keine Playlists")
+                                egui::RichText::new(t(Key::NoPlaylists))
                                     .size(TEXT_SMALL)
                                     .color(text_faint()),
                             ));
@@ -3973,23 +3972,23 @@ impl App {
                 // History and search on the left; server, status and reload on the right.
                 ui.horizontal_centered(|ui| {
                     ui.spacing_mut().item_spacing.x = SPACE_XS;
-                    if history_button(ui, Icon::Back, "Zurück  (⌘[)", !self.back.is_empty()).clicked() {
+                    if history_button(ui, Icon::Back, t(Key::BackShortcut), !self.back.is_empty()).clicked() {
                         self.travel(ctx, -1);
                     }
-                    if history_button(ui, Icon::Forward, "Vor  (⌘])", !self.forward.is_empty()).clicked() {
+                    if history_button(ui, Icon::Forward, t(Key::ForwardShortcut), !self.forward.is_empty()).clicked() {
                         self.travel(ctx, 1);
                     }
                     ui.add_space(SPACE_S);
                     self.search_field(ctx, ui);
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        let gear = history_button(ui, Icon::Settings, "Einstellungen", true);
+                        let gear = history_button(ui, Icon::Settings, t(Key::Settings), true);
                         if gear.clicked() {
                             self.settings_open = !self.settings_open;
                         }
                         if self.settings_open {
                             self.settings_panel(ctx, gear.rect);
                         }
-                        if icon_button(ui, Icon::Reload, "Neu laden").clicked() {
+                        if icon_button(ui, Icon::Reload, t(Key::Reload)).clicked() {
                             self.refresh(ctx);
                         }
                         self.status_ui(ui);
@@ -4014,7 +4013,7 @@ impl App {
         #[cfg(not(target_os = "ios"))]
         let native = false;
         let mut blank = String::new();
-        let hint = if native && !self.search.is_empty() { "" } else { "Suchen…" };
+        let hint = if native && !self.search.is_empty() { "" } else { t(Key::SearchHint) };
         let response = ui.add(
             egui::TextEdit::singleline(if native { &mut blank } else { &mut self.search })
                 .id(id)
@@ -4092,7 +4091,7 @@ impl App {
             // shown in plain words with the raw message on hover.
             if let Some(version) = status.strip_prefix("Server ") {
                 self.server_badge(ui, true)
-                    .on_hover_text(format!("Verbunden · Navidrome {version}"));
+                    .on_hover_text(i18n::connected(version));
             } else {
                 egui::Frame {
                     fill: DANGER.gamma_multiply(0.12),
@@ -4109,7 +4108,7 @@ impl App {
                 .on_hover_text(status.clone());
             }
         } else {
-            self.server_badge(ui, false).on_hover_text("Verbinde…");
+            self.server_badge(ui, false).on_hover_text(t(Key::Connecting));
         }
     }
 
@@ -4165,7 +4164,7 @@ impl App {
         self.volume_ui(ui);
         ui.add_space(SPACE_S);
         if self.extensions.echo {
-            let cast = icon_button(ui, Icon::Cast, "Auf Lautsprecher abspielen (Alexa, …)");
+            let cast = icon_button(ui, Icon::Cast, t(Key::PlayOnSpeakerAlexa));
             if self.casting.is_some() {
                 ui.painter().circle_filled(cast.rect.center_bottom() + egui::vec2(0.0, 1.0), 2.0, ACCENT);
             }
@@ -4180,7 +4179,7 @@ impl App {
             }
         }
         let reading = matches!(self.view, View::Lyrics);
-        let words = icon_button(ui, Icon::Lyrics, "Songtext");
+        let words = icon_button(ui, Icon::Lyrics, t(Key::Lyrics));
         if reading {
             ui.painter().circle_filled(words.rect.center_bottom() + egui::vec2(0.0, 1.0), 2.0, ACCENT);
         }
@@ -4192,7 +4191,7 @@ impl App {
             }
         }
         let open = matches!(self.view, View::Queue);
-        let response = icon_button(ui, Icon::Queue, "Warteschlange");
+        let response = icon_button(ui, Icon::Queue, t(Key::Queue));
         if open {
             ui.painter().circle_filled(response.rect.center_bottom() + egui::vec2(0.0, 1.0), 2.0, ACCENT);
         }
@@ -4209,15 +4208,15 @@ impl App {
     fn settings_panel(&mut self, ctx: &egui::Context, anchor: egui::Rect) {
         let mut close = false;
         let outside = popover(ctx, "settings", anchor, false, 320.0, |ui| {
-            ui.add(egui::Label::new(egui::RichText::new("Einstellungen").font(strong(TEXT_TITLE)).color(TEXT)));
+            ui.add(egui::Label::new(egui::RichText::new(t(Key::Settings)).font(strong(TEXT_TITLE)).color(TEXT)));
             ui.add_space(SPACE_XS);
             // Fetching what is missing needs the server's klang-requests.
             if self.extensions.requests {
                 let before = self.settings.downloads;
-                ui.checkbox(&mut self.settings.downloads, "Auch Musik zeigen, die noch fehlt");
+                ui.checkbox(&mut self.settings.downloads, t(Key::ShowMissing));
                 ui.add(
                     egui::Label::new(
-                        egui::RichText::new("Suche und Künstler zeigen dann alles, was es gibt. Ein Tipp auf den Pfeil holt es auf deinen Server.")
+                        egui::RichText::new(t(Key::ShowMissingHint))
                             .size(TEXT_SMALL)
                             .color(TEXT_WEAK),
                     )
@@ -4232,7 +4231,22 @@ impl App {
                 ui.add_space(SPACE_S);
                 ui.separator();
             }
-            if quiet_link(ui, "Abmelden").clicked() {
+            // The language: the system's unless one is picked; named in both.
+            ui.add(egui::Label::new(egui::RichText::new(t(Key::Language)).size(TEXT_SMALL).color(TEXT_WEAK)));
+            let before = self.settings.language;
+            ui.horizontal(|ui| {
+                let language = &mut self.settings.language;
+                ui.selectable_value(language, i18n::Choice::System, t(Key::LanguageSystem));
+                ui.selectable_value(language, i18n::Choice::En, "English");
+                ui.selectable_value(language, i18n::Choice::De, "Deutsch");
+            });
+            if before != self.settings.language {
+                i18n::set(self.settings.language.lang());
+                self.save_settings();
+            }
+            ui.add_space(SPACE_S);
+            ui.separator();
+            if quiet_link(ui, t(Key::SignOut)).clicked() {
                 self.logged_in = false;
                 self.client = None;
                 close = true;
@@ -4246,7 +4260,7 @@ impl App {
     /// Ask the server for the Echos.
     fn load_speakers(&mut self) {
         let Some(client) = self.client.clone() else {
-            self.speakers = Some(Err("Erst anmelden".into()));
+            self.speakers = Some(Err(t(Key::SignInFirst).into()));
             return;
         };
         self.speakers = None;
@@ -4264,7 +4278,7 @@ impl App {
             None => self.queue.iter().map(|song| song.id.clone()).collect(),
         };
         if ids.is_empty() {
-            self.notice = Some("Erst etwas abspielen, dann auf einen Lautsprecher schicken".into());
+            self.notice = Some(t(Key::PlaySomethingFirst).into());
             return;
         }
         // Pick up where this device is, unless it is at the very start.
@@ -4279,7 +4293,7 @@ impl App {
             self.player.stop();
         }
         let (tx, speaker) = (self.tx.clone(), speaker.clone());
-        self.notice = Some(format!("Schicke an {} …", speaker.name));
+        self.notice = Some(i18n::sending_to(&speaker.name));
         std::thread::spawn(move || {
             let sent = Echos::new(client).play(&speaker, &ids, offset_ms).map(|_| speaker);
             let _ = tx.send(Msg::Cast(sent));
@@ -4332,10 +4346,10 @@ impl App {
     fn speaker_picker(&mut self, ctx: &egui::Context, anchor: egui::Rect) {
         let mut close = false;
         let outside = popover(ctx, "speakers", anchor, true, 300.0, |ui| {
-                    ui.add(egui::Label::new(egui::RichText::new("Abspielen auf").font(strong(TEXT_TITLE)).color(TEXT)));
+                    ui.add(egui::Label::new(egui::RichText::new(t(Key::PlayOn)).font(strong(TEXT_TITLE)).color(TEXT)));
                     // This device is always a choice: it takes the music back.
                     let here = self.casting.is_none();
-                    let this = if cfg!(any(target_os = "ios", target_os = "android")) { "Dieses Handy" } else { "Dieser Computer" };
+                    let this = if cfg!(any(target_os = "ios", target_os = "android")) { t(Key::ThisPhone) } else { t(Key::ThisComputer) };
                     if speaker_row(ui, this, "klang", here).clicked() {
                         if !here {
                             self.speaker_control(Control::Pause);
@@ -4350,13 +4364,13 @@ impl App {
                         }
                         Some(Err(error)) => {
                             ui.add(egui::Label::new(egui::RichText::new(error).size(TEXT_SMALL).color(DANGER)).wrap());
-                            if quiet_link(ui, "Nochmal versuchen").clicked() {
+                            if quiet_link(ui, t(Key::TryAgain)).clicked() {
                                 self.load_speakers();
                             }
                         }
                         Some(Ok(found)) if found.is_empty() => {
                             ui.add(egui::Label::new(
-                                egui::RichText::new("Der Server kennt noch keine Lautsprecher.").size(TEXT_SMALL).color(TEXT_WEAK),
+                                egui::RichText::new(t(Key::NoSpeakers)).size(TEXT_SMALL).color(TEXT_WEAK),
                             ));
                         }
                         Some(Ok(found)) => {
@@ -4402,7 +4416,7 @@ impl App {
         if hot {
             p.circle_filled(egui::pos2(filled.right(), track.center().y), 6.0, TEXT);
         }
-        let speaker = icon_button(ui, Icon::Volume, if self.muted { "Ton an" } else { "Stumm" });
+        let speaker = icon_button(ui, Icon::Volume, if self.muted { t(Key::Unmute) } else { t(Key::Mute) });
         if self.muted || self.volume == 0.0 {
             // A slash through the speaker while it is silent.
             let c = speaker.rect.center();
@@ -4422,7 +4436,7 @@ impl App {
         let Some(song) = self.now_playing.clone() else {
             self.cover_thumb(ui, "", COVER_THUMB);
             ui.add(egui::Label::new(
-                egui::RichText::new("Nichts läuft").color(TEXT_WEAK),
+                egui::RichText::new(t(Key::NothingPlaying)).color(TEXT_WEAK),
             ));
             return;
         };
@@ -4446,7 +4460,7 @@ impl App {
         };
         paint_icon(ui.painter(), if hearted { Icon::Heart } else { Icon::HeartOutline }, rect.center(), 18.0, color);
         if response
-            .on_hover_text(if hearted { "Herz entfernen" } else { "Herz geben" })
+            .on_hover_text(if hearted { t(Key::Unheart) } else { t(Key::Heart) })
             .clicked()
         {
             self.toggle_heart(ctx, &song.id);
@@ -4546,7 +4560,7 @@ impl App {
             ui.painter().circle_filled(center + egui::vec2(0.0, ICON / 2.0 + 5.0), 2.0, ACCENT);
         }
         if response
-            .on_hover_text(if self.shuffle { "Zufallswiedergabe aus" } else { "Zufallswiedergabe an" })
+            .on_hover_text(if self.shuffle { t(Key::ShuffleOff) } else { t(Key::ShuffleOn) })
             .clicked()
         {
             self.toggle_shuffle();
@@ -4617,11 +4631,11 @@ impl App {
                 if is_phone(ctx) && !self.recent.is_empty() {
                     self.recent_strip(ctx, ui);
                 }
-                view_heading(ui, "Alben", (!self.albums.is_empty()).then(|| self.albums.len().to_string()));
+                view_heading(ui, t(Key::Albums), (!self.albums.is_empty()).then(|| self.albums.len().to_string()));
                 self.album_grid(ctx, ui);
             }
             View::Artists => {
-                view_heading(ui, "Künstler", (!self.artists.is_empty()).then(|| self.artists.len().to_string()));
+                view_heading(ui, t(Key::Artists), (!self.artists.is_empty()).then(|| self.artists.len().to_string()));
                 self.artist_list(ctx, ui);
             }
             View::Playlists => {
@@ -4637,15 +4651,15 @@ impl App {
             View::NowPlaying => self.now_playing_view(ctx, ui),
             View::Favorites => {
                 let count = self.ready.songs.then(|| self.songs.len().to_string());
-                view_heading(ui, "Lieblingssongs", count);
+                view_heading(ui, t(Key::Favorites), count);
                 let songs = self.songs.clone();
                 if songs.is_empty() {
                     list_state(
                         ui,
                         self.ready.songs,
                         Icon::HeartOutline,
-                        "Lieblingssongs werden geladen…",
-                        "Noch keine Herzen: tipp bei einem Titel aufs Herz.",
+                        t(Key::LoadingFavorites),
+                        t(Key::NoHearts),
                     );
                 } else {
                     self.play_buttons(ctx, ui, &songs);
@@ -4676,7 +4690,7 @@ impl App {
         let cover = albums.first().map(|album| album.cover_art.clone()).unwrap_or_default();
         self.ensure_cover(ctx, &cover);
         let photo = self.textures.get(&photo_key).map(|texture| (texture.id(), texture.size_vec2()));
-        let count = self.ready.artist_albums.then(|| album_count(albums.len()));
+        let count = self.ready.artist_albums.then(|| i18n::albums(albums.len()));
 
         if let Some((texture, size)) = photo {
             self.artist_hero(ui, texture, size, &photo_key, name, count.as_deref());
@@ -4704,7 +4718,7 @@ impl App {
             }
             let p = ui.painter();
             let left = avatar.right() + SPACE_XL;
-            let eyebrow = p.layout_no_wrap("KÜNSTLER".to_owned(), strong(TEXT_CAPTION), ACCENT);
+            let eyebrow = p.layout_no_wrap(t(Key::ArtistCaps).to_owned(), strong(TEXT_CAPTION), ACCENT);
             let title = p.layout_no_wrap(name.to_owned(), strong(TEXT_DISPLAY), TEXT);
             let count = count.map(|count| p.layout_no_wrap(count, font(TEXT_SMALL + 0.5), TEXT_WEAK));
             let block = eyebrow.size().y + SPACE_XS + title.size().y + count.as_ref().map_or(0.0, |count| count.size().y + SPACE_XS);
@@ -4722,13 +4736,13 @@ impl App {
         // Their best-known songs first, as a short list to play from.
         let top = self.artist_top.clone();
         if !top.is_empty() {
-            section_heading(ui, "Beliebt");
+            section_heading(ui, t(Key::Popular));
             self.song_list(ctx, ui, &top, Columns { artist: false, album: true });
             ui.add_space(SPACE_XL);
-            section_heading(ui, "Alben");
+            section_heading(ui, t(Key::Albums));
         }
         if albums.is_empty() {
-            list_state(ui, self.ready.artist_albums, Icon::Albums, "Alben werden geladen…", "keine Alben");
+            list_state(ui, self.ready.artist_albums, Icon::Albums, t(Key::LoadingAlbums), t(Key::NoAlbums));
             return;
         }
         // On an artist's own page the year says more than their name again.
@@ -4761,13 +4775,13 @@ impl App {
         }
         ui.add_space(SPACE_XL);
         ui.horizontal_wrapped(|ui| {
-            section_heading(ui, "Mehr im Katalog");
-            ui.add(egui::Label::new(egui::RichText::new("noch nicht auf deinem Server").size(TEXT_SMALL).color(TEXT_WEAK)));
+            section_heading(ui, t(Key::MoreInCatalogue));
+            ui.add(egui::Label::new(egui::RichText::new(t(Key::NotOnServer)).size(TEXT_SMALL).color(TEXT_WEAK)));
         });
         let key = wish_key(&page.name, "");
         if self.extensions.requests && !self.wishes.get(&key).is_some_and(|wish| wish.pending() || wish.state == "done") {
             ui.add_space(SPACE_S);
-            if accent_button(ui, Some(Icon::Download), "Alle Alben laden", 200.0).clicked() {
+            if accent_button(ui, Some(Icon::Download), t(Key::GetAllAlbums), 200.0).clicked() {
                 self.send_wish(ctx, &page.name, None, "");
             }
         }
@@ -4783,7 +4797,7 @@ impl App {
                 for album in missing {
                     let cover = format!("{URL_PICTURE}{}", album.cover);
                     self.ensure_cover(ctx, &cover);
-                    let second = if album.year.is_empty() { "Im Katalog".to_owned() } else { format!("{} · im Katalog", album.year) };
+                    let second = if album.year.is_empty() { t(Key::InCatalogue).to_owned() } else { i18n::year_in_catalogue(&album.year) };
                     let id = format!("dz-album-{}", album.id);
                     if self.tile(ui, &id, &cover, &album.title, &second, card, false, false) != TileAction::None {
                         self.navigate(ctx, View::CatalogueAlbum { id: album.id, title: album.title.clone() });
@@ -4841,7 +4855,7 @@ impl App {
 
         let left = ui.max_rect().left();
         let title = p.layout_no_wrap(name.to_owned(), strong(ARTIST_NAME), TEXT);
-        let eyebrow = p.layout_no_wrap("KÜNSTLER".to_owned(), strong(TEXT_CAPTION), ACCENT);
+        let eyebrow = p.layout_no_wrap(t(Key::ArtistCaps).to_owned(), strong(TEXT_CAPTION), ACCENT);
         let count = count.map(|count| p.layout_no_wrap(count.to_owned(), font(TEXT_BODY), TEXT));
         let mut y = hero.bottom() - SPACE_L - count.as_ref().map_or(0.0, |count| count.size().y + SPACE_XS);
         if let Some(count) = count {
@@ -4878,8 +4892,8 @@ impl App {
         // Wrapped: on a narrow phone the note goes under the heading instead
         // of making the whole column wider than the screen.
         ui.horizontal_wrapped(|ui| {
-            section_heading(ui, "Im Katalog");
-            let note = if self.extensions.requests { "noch nicht auf deinem Server · auf Wunsch geladen" } else { "noch nicht auf deinem Server" };
+            section_heading(ui, t(Key::InCatalogue));
+            let note = if self.extensions.requests { t(Key::NotOnServerOnRequest) } else { t(Key::NotOnServer) };
             ui.add(egui::Label::new(egui::RichText::new(note).size(TEXT_SMALL).color(TEXT_WEAK)));
         });
         ui.add_space(SPACE_XS);
@@ -4889,11 +4903,11 @@ impl App {
             self.ensure_cover(ctx, &picture);
             let texture = self.textures.get(&picture).map(|t| t.id());
             let fans = if artist.fans >= 1000 {
-                format!("Künstler · {} Tsd. Fans", artist.fans / 1000)
+                format!("{} · {}", t(Key::Artist), i18n::fans(artist.fans / 1000))
             } else {
-                "Künstler".to_owned()
+                t(Key::Artist).to_owned()
             };
-            match catalogue_row(ui, texture, true, &artist.name, &fans, "", 0, self.wishes.get(&key), "Alle Alben laden", false, self.extensions.requests) {
+            match catalogue_row(ui, texture, true, &artist.name, &fans, "", 0, self.wishes.get(&key), t(Key::GetAllAlbums), false, self.extensions.requests) {
                 CatalogueTap::Action if self.extensions.requests => self.send_wish(ctx, &artist.name, None, ""),
                 CatalogueTap::Action => {}
                 CatalogueTap::Open => self.navigate(ctx, View::CatalogueArtist { id: artist.id, name: artist.name.clone() }),
@@ -4915,7 +4929,7 @@ impl App {
             let here = self.catalogue_library.get(&key).cloned();
             let album = if show_album { track.album.as_str() } else { "" };
             let can_wish = self.extensions.requests;
-            match catalogue_row(ui, texture, false, &track.title, &track.artist, album, track.duration, self.wishes.get(&key), "Laden", here.is_some(), can_wish) {
+            match catalogue_row(ui, texture, false, &track.title, &track.artist, album, track.duration, self.wishes.get(&key), t(Key::Get), here.is_some(), can_wish) {
                 CatalogueTap::None => {}
                 // What the server has plays, from the button or the row.
                 _ if here.is_some() => {
@@ -4929,7 +4943,7 @@ impl App {
                     if can_wish && !self.wishes.get(&key).is_some_and(|wish| wish.pending() || wish.state == "done") {
                         self.send_wish(ctx, &track.artist, Some(&track.title), &track.album);
                         self.play_on_arrival = Some(key.clone());
-                        self.notice = Some(format!("„{}“ wird geladen und spielt dann", track.title));
+                        self.notice = Some(i18n::fetching_then_play(&track.title));
                     }
                 }
                 // The row opens its album.
@@ -4955,12 +4969,12 @@ impl App {
         let View::CatalogueArtist { name, .. } = self.view.clone() else { return };
         let Some(page) = self.catalogue_artist.clone() else {
             view_heading(ui, &name, None);
-            loading_state(ui, "Katalog wird geladen…");
+            loading_state(ui, t(Key::LoadingCatalogue));
             return;
         };
         let picture = format!("{URL_PICTURE}{}", page.picture);
         self.ensure_cover(ctx, &picture);
-        // Picture, name, fans and "Alle Alben laden", centered on a phone.
+        // Picture, name, fans and t(Key::GetAllAlbums), centered on a phone.
         let compact = ui.available_width() < NARROW;
         let layout = if compact { egui::Layout::top_down(egui::Align::Center) } else { egui::Layout::left_to_right(egui::Align::Center) };
         ui.with_layout(layout, |ui| {
@@ -4973,11 +4987,11 @@ impl App {
             }
             let column = if compact { egui::Layout::top_down(egui::Align::Center) } else { egui::Layout::top_down(egui::Align::Min) };
             ui.with_layout(column, |ui| {
-                ui.add(egui::Label::new(egui::RichText::new("KÜNSTLER · IM KATALOG").font(strong(TEXT_CAPTION)).color(ACCENT)));
+                ui.add(egui::Label::new(egui::RichText::new(t(Key::ArtistInCatalogue)).font(strong(TEXT_CAPTION)).color(ACCENT)));
                 ui.add(egui::Label::new(egui::RichText::new(&page.name).font(strong(if compact { TEXT_HEADING } else { TEXT_DISPLAY })).color(TEXT)));
-                let mut meta = format!("{} Releases", page.albums.len());
+                let mut meta = i18n::releases(page.albums.len());
                 if page.fans >= 1000 {
-                    meta.push_str(&format!(" · {} Tsd. Fans", page.fans / 1000));
+                    meta.push_str(&format!(" · {}", i18n::fans(page.fans / 1000)));
                 }
                 ui.add(egui::Label::new(egui::RichText::new(meta).size(TEXT_SMALL + 0.5).color(TEXT_WEAK)));
                 ui.add_space(SPACE_S);
@@ -4985,10 +4999,10 @@ impl App {
                 match self.wishes.get(&key) {
                     _ if !self.extensions.requests => {}
                     Some(wish) if wish.pending() || wish.state == "done" => {
-                        ui.add(egui::Label::new(egui::RichText::new("Lidarr lädt alle Alben").size(TEXT_SMALL).color(ACCENT)));
+                        ui.add(egui::Label::new(egui::RichText::new(t(Key::LidarrAll)).size(TEXT_SMALL).color(ACCENT)));
                     }
                     _ => {
-                        if accent_button(ui, Some(Icon::Download), "Alle Alben laden", 200.0).clicked() {
+                        if accent_button(ui, Some(Icon::Download), t(Key::GetAllAlbums), 200.0).clicked() {
                             self.send_wish(ctx, &page.name, None, "");
                         }
                     }
@@ -4997,13 +5011,13 @@ impl App {
         });
         ui.add_space(SPACE_XL);
         if !page.top.is_empty() {
-            section_heading(ui, "Beliebt");
+            section_heading(ui, t(Key::Popular));
             ui.add_space(SPACE_XS);
             self.catalogue_tracks(ctx, ui, &page.top, true);
             ui.add_space(SPACE_XL);
         }
         if !page.albums.is_empty() {
-            section_heading(ui, "Alben");
+            section_heading(ui, t(Key::Albums));
             ui.add_space(SPACE_S);
             let card = tile_width(ui.available_width(), SPACE_L, 150.0, 220.0);
             ui.horizontal_wrapped(|ui| {
@@ -5031,7 +5045,7 @@ impl App {
         let View::CatalogueAlbum { title, .. } = self.view.clone() else { return };
         let Some(page) = self.catalogue_album.clone() else {
             view_heading(ui, &title, None);
-            loading_state(ui, "Katalog wird geladen…");
+            loading_state(ui, t(Key::LoadingCatalogue));
             return;
         };
         let cover = format!("{URL_PICTURE}{}", page.album.cover);
@@ -5046,18 +5060,18 @@ impl App {
             self.paint_cover(ui, &cover, rect, RADIUS_M);
             let column = if compact { egui::Layout::top_down(egui::Align::Center) } else { egui::Layout::top_down(egui::Align::Min) };
             ui.with_layout(column, |ui| {
-                ui.add(egui::Label::new(egui::RichText::new("ALBUM · IM KATALOG").font(strong(TEXT_CAPTION)).color(ACCENT)));
+                ui.add(egui::Label::new(egui::RichText::new(t(Key::AlbumInCatalogue)).font(strong(TEXT_CAPTION)).color(ACCENT)));
                 ui.add(egui::Label::new(egui::RichText::new(&page.album.title).font(strong(if compact { TEXT_HEADING } else { TEXT_DISPLAY })).color(TEXT)));
                 let artist = ui.add(egui::Label::new(egui::RichText::new(&page.album.artist).size(TEXT_SMALL + 0.5).color(TEXT)).sense(egui::Sense::click()));
                 if artist.clicked() && page.artist_id != 0 {
                     self.navigate(ctx, View::CatalogueArtist { id: page.artist_id, name: page.album.artist.clone() });
                 }
-                let mut meta = format!("{} Titel", page.tracks.len());
+                let mut meta = i18n::tracks(page.tracks.len());
                 if !page.album.year.is_empty() {
                     meta = format!("{} · {meta}", page.album.year);
                 }
                 if here > 0 {
-                    meta.push_str(&format!(" · {here} schon auf dem Server"));
+                    meta.push_str(&i18n::already_on_server(here));
                 }
                 ui.add(egui::Label::new(egui::RichText::new(meta).size(TEXT_SMALL).color(TEXT_WEAK)));
                 ui.add_space(SPACE_S);
@@ -5070,7 +5084,7 @@ impl App {
                     })
                     .cloned()
                     .collect();
-                if self.extensions.requests && !missing.is_empty() && accent_button(ui, Some(Icon::Download), "Album laden", 180.0).clicked() {
+                if self.extensions.requests && !missing.is_empty() && accent_button(ui, Some(Icon::Download), t(Key::GetAlbum), 180.0).clicked() {
                     for track in &missing {
                         self.send_wish(ctx, &track.artist, Some(&track.title), &track.album);
                     }
@@ -5095,9 +5109,9 @@ impl App {
         self.spawn(ctx, move |client| Msg::Wished(key, client.wish(&artist, title.as_deref(), &album)));
     }
 
-    /// "Zuletzt gehört" as a row of covers that scrolls sideways.
+    /// t(Key::RecentlyPlayed) as a row of covers that scrolls sideways.
     fn recent_strip(&mut self, ctx: &egui::Context, ui: &mut egui::Ui) {
-        section_heading(ui, "Zuletzt gehört");
+        section_heading(ui, t(Key::RecentlyPlayed));
         let recent = self.recent.clone();
         egui::ScrollArea::horizontal().id_salt("recent-strip").show(ui, |ui| {
             ui.horizontal(|ui| {
@@ -5123,7 +5137,8 @@ impl App {
                             ui.painter().rect_filled(cover, radius, ELEVATED);
                         }
                     }
-                    let name = text_line(ui, &item.name, side, strong(TEXT_SMALL + 0.5), TEXT, egui::Align::Min);
+                    let shown = if item.kind == "favorites" { t(Key::Favorites) } else { item.name.as_str() };
+                    let name = text_line(ui, shown, side, strong(TEXT_SMALL + 0.5), TEXT, egui::Align::Min);
                     ui.painter().galley(cover.left_bottom() + egui::vec2(0.0, SPACE_S), name, TEXT);
                     if response.clicked() {
                         self.open_recent(ctx, item);
@@ -5141,8 +5156,8 @@ impl App {
                 ui,
                 self.ready.albums,
                 Icon::Albums,
-                "Alben werden geladen…",
-                "keine Alben",
+                t(Key::LoadingAlbums),
+                t(Key::NoAlbums),
             );
             return;
         }
@@ -5190,8 +5205,8 @@ impl App {
                 ui,
                 self.ready.playlists,
                 Icon::Playlists,
-                "Playlists werden geladen…",
-                "keine Playlists",
+                t(Key::LoadingPlaylists),
+                t(Key::NoPlaylists),
             );
             return;
         }
@@ -5200,7 +5215,7 @@ impl App {
             ui.spacing_mut().item_spacing = egui::vec2(SPACE_L, SPACE_XL);
             for playlist in &playlists {
                 self.ensure_cover(ctx, &playlist.cover_art);
-                let second = format!("{} Titel", playlist.song_count);
+                let second = i18n::tracks(playlist.song_count);
                 if self.tile(
                     ui,
                     &playlist.id,
@@ -5225,8 +5240,8 @@ impl App {
                 ui,
                 self.ready.artists,
                 Icon::Artists,
-                "Künstler werden geladen…",
-                "keine Künstler",
+                t(Key::LoadingArtists),
+                t(Key::NoArtists),
             );
             return;
         }
@@ -5255,44 +5270,44 @@ impl App {
     }
 
     fn search_view(&mut self, ctx: &egui::Context, ui: &mut egui::Ui) {
-        view_heading(ui, "Suche", None);
+        view_heading(ui, t(Key::Search), None);
         if self.search.trim().is_empty() {
-            empty_state(ui, Icon::Search, "Was möchtest du hören?", "Künstler, Alben oder Songs: aus deiner Bibliothek und allem, was es sonst gibt.");
+            empty_state(ui, Icon::Search, t(Key::WhatToHear), t(Key::SearchEmptyHint));
             return;
         }
         let hit = self.search_hit.clone();
         let nothing = hit.artists.is_empty() && hit.albums.is_empty() && hit.songs.is_empty();
         if !self.ready.search && nothing {
-            loading_state(ui, "Es wird gesucht…");
+            loading_state(ui, t(Key::Searching));
             return;
         }
         // Nothing in the library is exactly when the catalogue matters: only an
-        // empty catalogue too (or none asked) makes it "Nichts gefunden".
+        // empty catalogue too (or none asked) makes it t(Key::NothingFound).
         let catalogue_has = self.settings.downloads
             && self.catalogue.as_ref().is_some_and(|c| !c.artists.is_empty() || !c.tracks.is_empty());
         if nothing && !catalogue_has {
             empty_state(
                 ui,
                 Icon::Search,
-                "Nichts gefunden",
-                "Versuch es mit einem anderen Suchbegriff.",
+                t(Key::NothingFound),
+                t(Key::TryOtherSearch),
             );
             return;
         }
         if !hit.artists.is_empty() {
-            section_label(ui, "Künstler");
+            section_label(ui, t(Key::Artists));
             ui.add_space(SPACE_XS);
             self.artist_tiles(ctx, ui, &hit.artists);
             ui.add_space(SPACE_M);
         }
         if !hit.albums.is_empty() {
-            section_label(ui, "Alben");
+            section_label(ui, t(Key::Albums));
             ui.add_space(SPACE_XS);
             self.album_tiles(ctx, ui, &hit.albums, false);
             ui.add_space(SPACE_M);
         }
         if !hit.songs.is_empty() {
-            section_label(ui, "Titel");
+            section_label(ui, t(Key::Songs));
             ui.add_space(SPACE_XS);
             self.song_list(ctx, ui, &hit.songs, Columns::BOTH);
         }
@@ -5312,7 +5327,7 @@ impl App {
             }
             // Count and length once the tracks are in; until then what the grid already knew.
             meta.push(if songs.is_empty() {
-                format!("{} Titel", album.song_count)
+                i18n::tracks(album.song_count)
             } else {
                 track_meta(&songs)
             });
@@ -5328,7 +5343,7 @@ impl App {
             ui.add_space(SPACE_S);
         }
         if songs.is_empty() {
-            list_state(ui, self.ready.songs, Icon::Note, "Titel werden geladen…", "Keine Titel");
+            list_state(ui, self.ready.songs, Icon::Note, t(Key::LoadingTracks), t(Key::NoTracks));
             return;
         }
         // A sampler names each track's artist; a plain album does not repeat it.
@@ -5344,14 +5359,14 @@ impl App {
         let cover = playlist.as_ref().map_or("", |playlist| playlist.cover_art.as_str());
         let count = playlist.as_ref().map_or(songs.len(), |playlist| playlist.song_count);
         let meta = if songs.is_empty() {
-            vec![format!("{count} Titel")]
+            vec![i18n::tracks(count)]
         } else {
             vec![track_meta(&songs)]
         };
         self.detail_header(ctx, ui, cover, "Playlist", name, &meta, &songs);
         ui.add_space(SPACE_S);
         if songs.is_empty() {
-            list_state(ui, self.ready.songs, Icon::Note, "Titel werden geladen…", "Keine Titel");
+            list_state(ui, self.ready.songs, Icon::Note, t(Key::LoadingTracks), t(Key::NoTracks));
             return;
         }
         self.song_list(ctx, ui, &songs, Columns::BOTH);
@@ -5588,21 +5603,21 @@ impl App {
         let mut menu = RowAction::None;
         response.context_menu(|ui| {
             ui.set_min_width(200.0);
-            if ui.button("Als Nächstes spielen").clicked() {
+            if ui.button(t(Key::PlayNext)).clicked() {
                 menu = RowAction::PlayNext;
                 ui.close();
             }
-            if !queued && ui.button("Zur Warteschlange hinzufügen").clicked() {
+            if !queued && ui.button(t(Key::AddToQueue)).clicked() {
                 menu = RowAction::Enqueue;
                 ui.close();
             }
-            if queued && ui.button("Aus der Warteschlange entfernen").clicked() {
+            if queued && ui.button(t(Key::RemoveFromQueue)).clicked() {
                 menu = RowAction::Remove;
                 ui.close();
             }
             ui.separator();
             let hearted = self.hearts.contains(&song.id);
-            if ui.button(if hearted { "Herz entfernen" } else { "Herz geben" }).clicked() {
+            if ui.button(if hearted { t(Key::Unheart) } else { t(Key::Heart) }).clicked() {
                 menu = RowAction::Heart;
                 ui.close();
             }

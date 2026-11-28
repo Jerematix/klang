@@ -11,6 +11,8 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::i18n::{prefixed, t, Key};
+
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
@@ -31,6 +33,8 @@ pub struct Settings {
     /// old key `downloads` defaulted to off, so it is renamed.
     #[serde(rename = "server_downloads", default = "on")]
     pub downloads: bool,
+    /// English, German, or whatever the system speaks.
+    pub language: crate::i18n::Choice,
 }
 
 fn on() -> bool {
@@ -330,16 +334,16 @@ impl Client {
 
     /// Send `request`; its JSON answer, or the server's error text.
     pub fn gate_json(&self, request: reqwest::blocking::RequestBuilder) -> Result<Value, String> {
-        let response = request.send().map_err(|error| format!("Lautsprecher: {error}"))?;
+        let response = request.send().map_err(|error| prefixed(Key::SpeakersPrefix, error))?;
         let status = response.status();
         let value: Value = response.json().unwrap_or(Value::Null);
         if !status.is_success() {
             let why = value.get("error").and_then(Value::as_str).unwrap_or_default();
             return Err(match status.as_u16() {
-                404 => "Lautsprecher: der Server kennt /klang-echo noch nicht".to_owned(),
-                502 => "Lautsprecher: der Lautsprecher-Dienst antwortet nicht".to_owned(),
-                _ if !why.is_empty() => format!("Lautsprecher: {why}"),
-                _ => format!("Lautsprecher: HTTP {status}"),
+                404 => t(Key::EchoMissing).to_owned(),
+                502 => t(Key::EchoDown).to_owned(),
+                _ if !why.is_empty() => prefixed(Key::SpeakersPrefix, why),
+                _ => prefixed(Key::SpeakersPrefix, format!("HTTP {status}")),
             });
         }
         Ok(value)
@@ -773,7 +777,7 @@ impl Client {
         let value: Value = serde_json::from_slice(&self.external(&format!("https://api.deezer.com/{path}"))?)
             .map_err(|error| error.to_string())?;
         if let Some(error) = value.get("error") {
-            return Err(format!("Katalog: {}", text(error.get("message"))));
+            return Err(prefixed(Key::CataloguePrefix, text(error.get("message"))));
         }
         Ok(value)
     }
@@ -955,22 +959,22 @@ impl Client {
             .gate(self.http.post(url))
             .json(&body)
             .send()
-            .map_err(|error| format!("Wunsch: {error}"))?;
+            .map_err(|error| prefixed(Key::WishPrefix, error))?;
         if !response.status().is_success() {
-            return Err(format!("Wunsch: HTTP {}", response.status()));
+            return Err(prefixed(Key::WishPrefix, format!("HTTP {}", response.status())));
         }
-        let value: Value = response.json().map_err(|error| format!("Wunsch: {error}"))?;
+        let value: Value = response.json().map_err(|error| prefixed(Key::WishPrefix, error))?;
         Ok(Request::from(&value))
     }
 
     /// The server's recent wishes and how far each got.
     pub fn requests(&self) -> Result<Vec<Request>, String> {
         let url = format!("{}/klang-requests/", self.settings.base.trim_end_matches('/'));
-        let response = self.gate(self.http.get(url)).send().map_err(|error| format!("Wünsche: {error}"))?;
+        let response = self.gate(self.http.get(url)).send().map_err(|error| prefixed(Key::WishesPrefix, error))?;
         if !response.status().is_success() {
-            return Err(format!("Wünsche: HTTP {}", response.status()));
+            return Err(prefixed(Key::WishesPrefix, format!("HTTP {}", response.status())));
         }
-        let value: Value = response.json().map_err(|error| format!("Wünsche: {error}"))?;
+        let value: Value = response.json().map_err(|error| prefixed(Key::WishesPrefix, error))?;
         Ok(value.as_array().into_iter().flatten().map(Request::from).collect())
     }
 
