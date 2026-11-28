@@ -191,3 +191,10 @@ was die App nach außen schickt, sind oben beschrieben.
 ## License
 
 MIT
+
+## Self-hosting
+
+No server yet? [`server/`](server/README.md) is a Docker Compose setup with
+Navidrome, Lidarr and klang-server behind Caddy (automatic HTTPS), plus
+optional Soulseek, YouTube and a private Alexa skill:
+`cd server && cp .env.example .env && docker compose up -d`.

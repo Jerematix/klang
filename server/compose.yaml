@@ -1,0 +1,218 @@
+# klang, self-hosted: Navidrome + Lidarr + klang-server behind Caddy.
+#
+#   cp .env.example .env && docker compose up -d
+#
+# Optional profiles (COMPOSE_PROFILES in .env, or --profile on the command line):
+#   soulseek  slskd, for wished tracks from Soulseek (needs SLSKD_* in .env)
+#   youtube   the yt-dlp worker, for wished tracks from YouTube/SoundCloud (needs YOUTUBE=1)
+#   alexa     opens /k/, /stream/ and /art/ to the internet for your Alexa skill
+# See README.md for every variable.
+
+name: klang
+
+x-defaults: &defaults
+  restart: unless-stopped
+  logging:
+    driver: json-file
+    options:
+      max-size: 10m
+      max-file: "3"
+
+x-klang-image: &klang-image
+  build: ./klang-server
+  image: klang-server:local
+
+services:
+  # Creates the data folders owned by PUID:PGID, so the services below that
+  # run as that user can write to them. Runs once per `up`, then exits.
+  init:
+    image: caddy:2.11.8-alpine
+    restart: "no"
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        set -eu
+        for dir in /srv/data/navidrome /srv/data/klang /srv/data/lidarr /srv/data/slskd \
+                   /srv/downloads /srv/downloads/soulseek \
+                   /srv/music /srv/music/library /srv/music/requests; do
+          mkdir -p "$$dir"
+          chown "$$PUID:$$PGID" "$$dir"
+        done
+    environment:
+      PUID: ${PUID:-1000}
+      PGID: ${PGID:-1000}
+    volumes:
+      - ./data:/srv/data
+      - ${MUSIC_DIR:-./data/music}:/srv/music
+      - ${DOWNLOADS_DIR:-./data/downloads}:/srv/downloads
+
+  navidrome:
+    <<: *defaults
+    image: deluan/navidrome:0.64.2
+    user: "${PUID:-1000}:${PGID:-1000}"
+    depends_on:
+      init:
+        condition: service_completed_successfully
+    environment:
+      TZ: ${TZ:-Etc/UTC}
+      ND_MUSICFOLDER: /music
+      ND_DATAFOLDER: /data
+      ND_LOGLEVEL: ${NAVIDROME_LOG_LEVEL:-info}
+      ND_SCANSCHEDULE: ${NAVIDROME_SCAN_SCHEDULE:-1h}
+      # Creates the user "admin" with this password on the very first start
+      # (only while Navidrome has no users at all).
+      ND_DEVAUTOCREATEADMINPASSWORD: ${NAVIDROME_PASSWORD:-}
+    volumes:
+      - ./data/navidrome:/data
+      - ${MUSIC_DIR:-./data/music}:/music:ro
+    healthcheck:
+      test: ["CMD", "wget", "-q", "--spider", "http://127.0.0.1:4533/ping"]
+      interval: 30s
+      timeout: 5s
+      start_period: 30s
+      retries: 3
+
+  lidarr:
+    <<: *defaults
+    image: lscr.io/linuxserver/lidarr:3.1.6.5079-ls48
+    depends_on:
+      init:
+        condition: service_completed_successfully
+    environment:
+      PUID: ${PUID:-1000}
+      PGID: ${PGID:-1000}
+      TZ: ${TZ:-Etc/UTC}
+      # Lidarr takes its API key from here, so klang-server and Lidarr agree
+      # without copying it out of the UI. Empty: Lidarr makes up its own.
+      LIDARR__AUTH__APIKEY: ${LIDARR_API_KEY:-}
+    volumes:
+      - ./data/lidarr:/config
+      - ${MUSIC_DIR:-./data/music}:/music
+      - ${DOWNLOADS_DIR:-./data/downloads}:/downloads
+    # Web UI for the setup, on this machine only (ssh -L 8686:localhost:8686 from elsewhere).
+    ports:
+      - "127.0.0.1:${LIDARR_PORT:-8686}:8686"
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "-o", "/dev/null", "http://127.0.0.1:8686/ping"]
+      interval: 30s
+      timeout: 5s
+      start_period: 60s
+      retries: 3
+
+  klang-server:
+    <<: [*defaults, *klang-image]
+    user: "${PUID:-1000}:${PGID:-1000}"
+    depends_on:
+      init:
+        condition: service_completed_successfully
+    environment:
+      TZ: ${TZ:-Etc/UTC}
+      DATA_DIR: /data
+      MUSIC_DIR: /music
+      REQUESTS_PLAYLIST: ${REQUESTS_PLAYLIST:-Wünsche}
+      LIDARR_URL: ${LIDARR_URL:-http://lidarr:8686}
+      LIDARR_API_KEY: ${LIDARR_API_KEY:-}
+      SLSKD_URL: ${SLSKD_URL:-http://slskd:5030}
+      SLSKD_API_KEY: ${SLSKD_API_KEY:-}
+      SLSKD_DOWNLOADS: /downloads/soulseek
+      YOUTUBE: ${YOUTUBE:-0}
+      YTDLP_URL: ${YTDLP_URL:-http://ytdlp:8081}
+      NAVIDROME_URL: http://navidrome:4533
+      NAVIDROME_USER: ${NAVIDROME_USER:-admin}
+      NAVIDROME_PASSWORD: ${NAVIDROME_PASSWORD:-}
+      PUBLIC_BASE: ${PUBLIC_BASE:-}
+      ALEXA_PATH_TOKEN: ${ALEXA_PATH_TOKEN:-}
+      ALEXA_SKILL_ID: ${ALEXA_SKILL_ID:-}
+      STREAM_SECRET: ${STREAM_SECRET:-}
+      QUEUE_TOKEN: ${QUEUE_TOKEN:-}
+      HA_WEBHOOK_URL: ${HA_WEBHOOK_URL:-}
+      HA_WEBHOOK_ID: ${HA_WEBHOOK_ID:-}
+      ECHOS: ${ECHOS:-}
+    volumes:
+      - ./data/klang:/data
+      - ${MUSIC_DIR:-./data/music}:/music
+      - ${DOWNLOADS_DIR:-./data/downloads}/soulseek:/downloads/soulseek
+
+  caddy:
+    <<: *defaults
+    image: caddy:2.11.8-alpine
+    depends_on:
+      - navidrome
+      - klang-server
+    entrypoint: ["/bin/sh", "/etc/caddy/entrypoint.sh"]
+    environment:
+      DOMAIN: ${DOMAIN:-}
+      KLANG_API_KEY: ${KLANG_API_KEY:-}
+      KLANG_API_USER: ${KLANG_API_USER:-klang}
+    ports:
+      - "${HTTP_PORT:-80}:80"
+      - "${HTTPS_PORT:-443}:443"
+      - "${HTTPS_PORT:-443}:443/udp"
+    volumes:
+      - ./caddy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - ./caddy/entrypoint.sh:/etc/caddy/entrypoint.sh:ro
+      - ./data/caddy/data:/data
+      - ./data/caddy/config:/config
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:2019/config/"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+
+  # -- profile soulseek -------------------------------------------------------------
+  slskd:
+    <<: *defaults
+    image: slskd/slskd:0.26.2
+    profiles: [soulseek]
+    depends_on:
+      init:
+        condition: service_completed_successfully
+    environment:
+      PUID: ${PUID:-1000}
+      PGID: ${PGID:-1000}
+      TZ: ${TZ:-Etc/UTC}
+      SLSKD_REMOTE_CONFIGURATION: "false"
+      SLSKD_SLSK_USERNAME: ${SLSKD_SLSK_USERNAME:-}
+      SLSKD_SLSK_PASSWORD: ${SLSKD_SLSK_PASSWORD:-}
+      SLSKD_USERNAME: ${SLSKD_WEB_USERNAME:-slskd}
+      SLSKD_PASSWORD: ${SLSKD_WEB_PASSWORD:-slskd}
+      SLSKD_API_KEY: ${SLSKD_API_KEY:-}
+    volumes:
+      - ./data/slskd:/app
+      - ${DOWNLOADS_DIR:-./data/downloads}/soulseek:/app/downloads
+    ports:
+      - "127.0.0.1:${SLSKD_PORT:-5030}:5030"  # web UI, this machine only
+      - "${SLSKD_LISTEN_PORT:-50300}:50300"   # Soulseek peers
+
+  # -- profile youtube ----------------------------------------------------------------
+  ytdlp:
+    <<: [*defaults, *klang-image]
+    profiles: [youtube]
+    command: ["python", "-m", "klang", "ytdlp"]
+    user: "${PUID:-1000}:${PGID:-1000}"
+    depends_on:
+      init:
+        condition: service_completed_successfully
+    environment:
+      TZ: ${TZ:-Etc/UTC}
+      MUSIC_DIR: /music
+      REQUESTS_PLAYLIST: ${REQUESTS_PLAYLIST:-Wünsche}
+    volumes:
+      - ${MUSIC_DIR:-./data/music}:/music
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8081/health', timeout=4)"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+
+  # -- profile alexa --------------------------------------------------------------------
+  # A small forwarder Caddy sends /k/, /stream/ and /art/ to. Without this
+  # profile those paths stay closed; with it, klang-server answers them only
+  # when the ALEXA_* variables are set.
+  alexa:
+    <<: *defaults
+    image: caddy:2.11.8-alpine
+    profiles: [alexa]
+    depends_on:
+      - klang-server
+    command: ["caddy", "reverse-proxy", "--from", ":8080", "--to", "klang-server:8080"]
