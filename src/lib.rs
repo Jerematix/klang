@@ -26,7 +26,7 @@ use std::sync::Arc;
 
 use api::{
     format_duration, same_release, wish_key, Album, Artist, CatalogueAlbumPage, CatalogueArtist, CatalogueArtistPage, CatalogueHit,
-    CatalogueTrack, Client, Header, Lyrics,
+    CatalogueTrack, Client, Extensions, Header, Lyrics,
     Playlist, Recent, Request, SearchHit, Settings, Song,
 };
 use player::{Download, Item, Player};
@@ -915,8 +915,9 @@ enum CatalogueTap {
 
 /// A catalogue result: picture, title over subtitle, album and length (when
 /// there is room) and on the right the action, or how far the wish got.
-/// `present`: already on the server, so the button plays instead. On a phone
-/// the button shrinks to its icon and the album column goes.
+/// `present`: already on the server, so the button plays instead. Without
+/// `can_wish` (no `klang-requests` on the server) a missing one has no button.
+/// On a phone the button shrinks to its icon and the album column goes.
 #[allow(clippy::too_many_arguments)]
 fn catalogue_row(
     ui: &mut egui::Ui,
@@ -929,6 +930,7 @@ fn catalogue_row(
     wish: Option<&Request>,
     action: &str,
     present: bool,
+    can_wish: bool,
 ) -> CatalogueTap {
     let (rect, response) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 56.0), egui::Sense::click());
     let compact = rect.width() < NARROW;
@@ -987,6 +989,9 @@ fn catalogue_row(
             galley_in(ui.painter(), text, text_line(ui, "Abspielen", text.width(), strong(TEXT_SMALL), TEXT, egui::Align::Min), TEXT);
         }
         return if tap.clicked() { CatalogueTap::Action } else { opened };
+    }
+    if !can_wish {
+        return opened;
     }
     match wish {
         Some(wish) if wish.pending() => {
@@ -1351,6 +1356,8 @@ enum View {
 
 enum Msg {
     Version(String),
+    /// Which optional server extensions answered.
+    Extensions(Extensions),
     CatalogueArtistPage(u64, Result<CatalogueArtistPage, String>),
     /// The catalogue's page for a library artist, by the library's name.
     ArtistCatalogue(String, Option<CatalogueArtistPage>),
@@ -1830,6 +1837,8 @@ struct App {
     /// show there, not an outage to wait out.
     trying_new_login: bool,
     client: Option<Arc<Client>>,
+    /// The optional extensions beside the server, as probed after the login.
+    extensions: Extensions,
     /// Songs on the device.
     offline: Arc<offline::Offline>,
     /// The ids last handed to the player as "what comes next".
@@ -2002,6 +2011,7 @@ impl App {
             lyric_line: None,
             settings,
             client: None,
+            extensions: Extensions::default(),
             view: View::Albums,
             artists: Vec::new(),
             albums: Vec::new(),
@@ -2106,6 +2116,8 @@ impl App {
                     Ok(version) => Msg::Version(version),
                     Err(error) => Msg::LoginFailed(error),
                 });
+                // Speakers and wishes only show when the server has them.
+                self.spawn(ctx, |client| Msg::Extensions(client.extensions()));
                 if self.reconnect_tries == 0 {
                     self.refresh(ctx);
                 }
@@ -2507,6 +2519,11 @@ impl App {
         self.recent.retain(|item| !(item.kind == place.kind && item.id == place.id));
         self.recent.insert(0, place.clone());
         self.recent.truncate(40);
+        // Only klang-requests keeps a history; without it Navidrome's recent
+        // albums stand in, and this place lasts for the session.
+        if !self.extensions.requests {
+            return;
+        }
         self.spawn(ctx, move |client| {
             let _ = client.remember(&place);
             Msg::Done
@@ -3138,6 +3155,7 @@ impl App {
                     }
                     self.status = Some(format!("Server {version}"));
                 }
+                Msg::Extensions(found) => self.extensions = found,
                 Msg::Artists(artists) => {
                     self.artists = artists;
                     self.ready.artists = true;
@@ -3158,7 +3176,7 @@ impl App {
                     self.login_error = Some(error);
                 }
                 Msg::LoginFailed(error) => {
-                    // Not reachable (no network, NetBird off, server restarting):
+                    // Not reachable (no network, VPN off, server restarting):
                     // stay logged in and try again, every 5 s up to every minute.
                     self.reconnect_tries += 1;
                     let wait = (5.0 * self.reconnect_tries as f64).min(60.0);
@@ -3690,16 +3708,23 @@ impl App {
         let mut transport = ui.new_child(egui::UiBuilder::new().max_rect(egui::Rect::from_center_size(area.center(), egui::vec2(side, area.height()))));
         self.transport_ui(ctx, &mut transport);
         ui.add_space(SPACE_L);
+        // Queue, words and (when the server has speakers) cast, spread over the cover's width.
+        let echo = self.extensions.echo;
+        let buttons = if echo { 3.0 } else { 2.0 };
+        let gap = (side - CONTROL * buttons - SPACE_S * (buttons - 1.0)) / (buttons - 1.0);
         ui.horizontal(|ui| {
             ui.add_space((width - side) / 2.0);
             if icon_button(ui, Icon::Queue, "Warteschlange").clicked() {
                 self.navigate(ctx, View::Queue);
             }
-            ui.add_space((side - CONTROL * 3.0 - SPACE_S * 2.0) / 2.0);
+            ui.add_space(gap);
             if icon_button(ui, Icon::Lyrics, "Songtext").clicked() {
                 self.navigate(ctx, View::Lyrics);
             }
-            ui.add_space((side - CONTROL * 3.0 - SPACE_S * 2.0) / 2.0);
+            if !echo {
+                return;
+            }
+            ui.add_space(gap);
             let cast = icon_button(ui, Icon::Cast, "Auf Lautsprecher abspielen");
             if cast.clicked() {
                 self.speakers_open = !self.speakers_open;
@@ -4139,18 +4164,20 @@ impl App {
     fn extras_ui(&mut self, ctx: &egui::Context, ui: &mut egui::Ui) {
         self.volume_ui(ui);
         ui.add_space(SPACE_S);
-        let cast = icon_button(ui, Icon::Cast, "Auf Lautsprecher abspielen (Alexa, …)");
-        if self.casting.is_some() {
-            ui.painter().circle_filled(cast.rect.center_bottom() + egui::vec2(0.0, 1.0), 2.0, ACCENT);
-        }
-        if cast.clicked() {
-            self.speakers_open = !self.speakers_open;
-            if self.speakers_open {
-                self.load_speakers();
+        if self.extensions.echo {
+            let cast = icon_button(ui, Icon::Cast, "Auf Lautsprecher abspielen (Alexa, …)");
+            if self.casting.is_some() {
+                ui.painter().circle_filled(cast.rect.center_bottom() + egui::vec2(0.0, 1.0), 2.0, ACCENT);
             }
-        }
-        if self.speakers_open {
-            self.speaker_picker(ctx, cast.rect);
+            if cast.clicked() {
+                self.speakers_open = !self.speakers_open;
+                if self.speakers_open {
+                    self.load_speakers();
+                }
+            }
+            if self.speakers_open {
+                self.speaker_picker(ctx, cast.rect);
+            }
         }
         let reading = matches!(self.view, View::Lyrics);
         let words = icon_button(ui, Icon::Lyrics, "Songtext");
@@ -4184,24 +4211,27 @@ impl App {
         let outside = popover(ctx, "settings", anchor, false, 320.0, |ui| {
             ui.add(egui::Label::new(egui::RichText::new("Einstellungen").font(strong(TEXT_TITLE)).color(TEXT)));
             ui.add_space(SPACE_XS);
-            let before = self.settings.downloads;
-            ui.checkbox(&mut self.settings.downloads, "Auch Musik zeigen, die noch fehlt");
-            ui.add(
-                egui::Label::new(
-                    egui::RichText::new("Suche und Künstler zeigen dann alles, was es gibt. Ein Tipp auf den Pfeil holt es auf deinen Server.")
-                        .size(TEXT_SMALL)
-                        .color(TEXT_WEAK),
-                )
-                .wrap(),
-            );
-            if before != self.settings.downloads {
-                self.save_settings();
-                if matches!(self.view, View::Search) {
-                    self.run_search(ctx);
+            // Fetching what is missing needs the server's klang-requests.
+            if self.extensions.requests {
+                let before = self.settings.downloads;
+                ui.checkbox(&mut self.settings.downloads, "Auch Musik zeigen, die noch fehlt");
+                ui.add(
+                    egui::Label::new(
+                        egui::RichText::new("Suche und Künstler zeigen dann alles, was es gibt. Ein Tipp auf den Pfeil holt es auf deinen Server.")
+                            .size(TEXT_SMALL)
+                            .color(TEXT_WEAK),
+                    )
+                    .wrap(),
+                );
+                if before != self.settings.downloads {
+                    self.save_settings();
+                    if matches!(self.view, View::Search) {
+                        self.run_search(ctx);
+                    }
                 }
+                ui.add_space(SPACE_S);
+                ui.separator();
             }
-            ui.add_space(SPACE_S);
-            ui.separator();
             if quiet_link(ui, "Abmelden").clicked() {
                 self.logged_in = false;
                 self.client = None;
@@ -4735,7 +4765,7 @@ impl App {
             ui.add(egui::Label::new(egui::RichText::new("noch nicht auf deinem Server").size(TEXT_SMALL).color(TEXT_WEAK)));
         });
         let key = wish_key(&page.name, "");
-        if !self.wishes.get(&key).is_some_and(|wish| wish.pending() || wish.state == "done") {
+        if self.extensions.requests && !self.wishes.get(&key).is_some_and(|wish| wish.pending() || wish.state == "done") {
             ui.add_space(SPACE_S);
             if accent_button(ui, Some(Icon::Download), "Alle Alben laden", 200.0).clicked() {
                 self.send_wish(ctx, &page.name, None, "");
@@ -4849,11 +4879,8 @@ impl App {
         // of making the whole column wider than the screen.
         ui.horizontal_wrapped(|ui| {
             section_heading(ui, "Im Katalog");
-            ui.add(egui::Label::new(
-                egui::RichText::new("noch nicht auf deinem Server · auf Wunsch geladen")
-                    .size(TEXT_SMALL)
-                    .color(TEXT_WEAK),
-            ));
+            let note = if self.extensions.requests { "noch nicht auf deinem Server · auf Wunsch geladen" } else { "noch nicht auf deinem Server" };
+            ui.add(egui::Label::new(egui::RichText::new(note).size(TEXT_SMALL).color(TEXT_WEAK)));
         });
         ui.add_space(SPACE_XS);
         for artist in &artists {
@@ -4866,8 +4893,9 @@ impl App {
             } else {
                 "Künstler".to_owned()
             };
-            match catalogue_row(ui, texture, true, &artist.name, &fans, "", 0, self.wishes.get(&key), "Alle Alben laden", false) {
-                CatalogueTap::Action => self.send_wish(ctx, &artist.name, None, ""),
+            match catalogue_row(ui, texture, true, &artist.name, &fans, "", 0, self.wishes.get(&key), "Alle Alben laden", false, self.extensions.requests) {
+                CatalogueTap::Action if self.extensions.requests => self.send_wish(ctx, &artist.name, None, ""),
+                CatalogueTap::Action => {}
                 CatalogueTap::Open => self.navigate(ctx, View::CatalogueArtist { id: artist.id, name: artist.name.clone() }),
                 CatalogueTap::None => {}
             }
@@ -4886,7 +4914,8 @@ impl App {
             let texture = self.textures.get(&picture).map(|t| t.id());
             let here = self.catalogue_library.get(&key).cloned();
             let album = if show_album { track.album.as_str() } else { "" };
-            match catalogue_row(ui, texture, false, &track.title, &track.artist, album, track.duration, self.wishes.get(&key), "Laden", here.is_some()) {
+            let can_wish = self.extensions.requests;
+            match catalogue_row(ui, texture, false, &track.title, &track.artist, album, track.duration, self.wishes.get(&key), "Laden", here.is_some(), can_wish) {
                 CatalogueTap::None => {}
                 // What the server has plays, from the button or the row.
                 _ if here.is_some() => {
@@ -4897,7 +4926,7 @@ impl App {
                 // Only the button fetches (a stray tap while scrolling must
                 // not start a download); it plays once it is on the server.
                 CatalogueTap::Action => {
-                    if !self.wishes.get(&key).is_some_and(|wish| wish.pending() || wish.state == "done") {
+                    if can_wish && !self.wishes.get(&key).is_some_and(|wish| wish.pending() || wish.state == "done") {
                         self.send_wish(ctx, &track.artist, Some(&track.title), &track.album);
                         self.play_on_arrival = Some(key.clone());
                         self.notice = Some(format!("„{}“ wird geladen und spielt dann", track.title));
@@ -4954,6 +4983,7 @@ impl App {
                 ui.add_space(SPACE_S);
                 let key = wish_key(&page.name, "");
                 match self.wishes.get(&key) {
+                    _ if !self.extensions.requests => {}
                     Some(wish) if wish.pending() || wish.state == "done" => {
                         ui.add(egui::Label::new(egui::RichText::new("Lidarr lädt alle Alben").size(TEXT_SMALL).color(ACCENT)));
                     }
@@ -5040,7 +5070,7 @@ impl App {
                     })
                     .cloned()
                     .collect();
-                if !missing.is_empty() && accent_button(ui, Some(Icon::Download), "Album laden", 180.0).clicked() {
+                if self.extensions.requests && !missing.is_empty() && accent_button(ui, Some(Icon::Download), "Album laden", 180.0).clicked() {
                     for track in &missing {
                         self.send_wish(ctx, &track.artist, Some(&track.title), &track.album);
                     }

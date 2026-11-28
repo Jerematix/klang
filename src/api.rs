@@ -27,8 +27,8 @@ pub struct Settings {
     pub basic_user: String,
     pub basic_password: String,
     /// Offer what the library lacks from the catalogue, fetched to the server
-    /// (Lidarr for the album, the importer for the song right away). On unless
-    /// switched off; the old key `downloads` defaulted to off, so it is renamed.
+    /// by the optional `klang-requests` extension. On unless switched off; the
+    /// old key `downloads` defaulted to off, so it is renamed.
     #[serde(rename = "server_downloads", default = "on")]
     pub downloads: bool,
 }
@@ -209,7 +209,7 @@ pub struct CatalogueHit {
     pub tracks: Vec<CatalogueTrack>,
 }
 
-/// One wish sent to the server's music-requests service and how far it got.
+/// One wish sent to the server's `klang-requests` extension and how far it got.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Request {
     pub id: String,
@@ -255,6 +255,16 @@ pub struct Recent {
 /// The key a wish is filed under: artist and title, or the artist alone.
 pub fn wish_key(artist: &str, title: &str) -> String {
     format!("{}|{}", loose(artist), loose(&bare_title(title)))
+}
+
+/// The optional services next to Navidrome, on the same address and behind
+/// the same gate (see the README for their HTTP contracts).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Extensions {
+    /// `{base}/klang-requests/`: fetch missing music to the server, shared play history.
+    pub requests: bool,
+    /// `{base}/klang-echo/`: play on speakers (Alexa) that stream from the server.
+    pub echo: bool,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -327,12 +337,26 @@ impl Client {
             let why = value.get("error").and_then(Value::as_str).unwrap_or_default();
             return Err(match status.as_u16() {
                 404 => "Lautsprecher: der Server kennt /klang-echo noch nicht".to_owned(),
-                502 => "Lautsprecher: Home Assistant antwortet nicht".to_owned(),
+                502 => "Lautsprecher: der Lautsprecher-Dienst antwortet nicht".to_owned(),
                 _ if !why.is_empty() => format!("Lautsprecher: {why}"),
                 _ => format!("Lautsprecher: HTTP {status}"),
             });
         }
         Ok(value)
+    }
+
+    /// Which optional extensions answer beside the music server. Anything
+    /// but a successful JSON list (a 404, the gate's error page) means absent.
+    pub fn extensions(&self) -> Extensions {
+        let answers = |path: &str| {
+            self.get(&format!("{}/{path}", self.base()))
+                .send()
+                .ok()
+                .filter(|response| response.status().is_success())
+                .and_then(|response| response.json::<Value>().ok())
+                .is_some_and(|value| value.is_array())
+        };
+        Extensions { requests: answers("klang-requests/"), echo: answers("klang-echo/speakers") }
     }
 
     pub fn new(settings: Settings) -> Result<Self, String> {
@@ -951,7 +975,7 @@ impl Client {
     }
 
     /// The places played from lately, newest first: kept by the server's
-    /// music-requests service, else built from Navidrome's recently played albums.
+    /// `klang-requests` extension, else built from Navidrome's recently played albums.
     pub fn history(&self) -> Result<Vec<Recent>, String> {
         let url = format!("{}/klang-requests/history", self.settings.base.trim_end_matches('/'));
         if let Ok(response) = self.gate(self.http.get(url)).send() {

@@ -220,6 +220,8 @@ impl Shot {
             reconnect_tries: 0,
             trying_new_login: false,
             client: Some(Arc::new(Client::new(Settings::default()).unwrap())),
+            // The owner's setup: both extensions answer.
+            extensions: Extensions { requests: true, echo: true },
             upcoming_sent: String::new(),
             swipe: None,
             swipe_last: None,
@@ -836,6 +838,11 @@ fn preview_search_and_status() {
     shot.app.wishes.insert(api::wish_key("Milky Chance", "Colorado"), wish("done", "track"));
     shot.app.wishes.insert(api::wish_key("Milky Chance", "Synchronize"), wish("failed", "track"));
     shot.shot("18b-search-catalogue", None);
+    // A plain Navidrome without the extensions: the catalogue still browses,
+    // but nothing offers to fetch, and there is no speaker button.
+    shot.app.extensions = Extensions::default();
+    shot.shot("18c-search-catalogue-plain", None);
+    shot.app.extensions = Extensions { requests: true, echo: true };
 
     shot.scene(FULL);
     shot.covers(&ids(&album_ids(&library())));
@@ -890,6 +897,9 @@ fn preview_phone() {
     shot.app.shuffle = true;
     shot.playing = Some(true);
     shot.shot("32-phone-now-playing", None);
+    shot.app.extensions = Extensions::default();
+    shot.shot("32b-phone-now-playing-plain", None);
+    shot.app.extensions = Extensions { requests: true, echo: true };
 
     shot.scene(PHONE);
     shot.covers(&ids(&album_ids(&all)));

@@ -1,8 +1,8 @@
-//! Speakers: the Echos at home, through the music server's `/klang-echo/`
-//! (the klang-alexa service behind the same gate as Navidrome). klang hands
-//! it the song ids; the Echo then streams from the server itself, so the
-//! music does not go through this device. No extra login: the server's gate
-//! credentials go along.
+//! Speakers: Echos (or other speakers) through the optional `/klang-echo/`
+//! extension beside the music server, behind the same gate as Navidrome.
+//! klang hands it the song ids; the speaker then streams from the server
+//! itself, so the music does not go through this device. No extra login: the
+//! server's gate credentials go along. The HTTP contract is in the README.
 
 use serde_json::{json, Value};
 
