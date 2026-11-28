@@ -1599,6 +1599,52 @@ fn artist_row(ui: &mut egui::Ui, artist: &Artist, width: f32, picture: Option<eg
     response.clicked()
 }
 
+/// A floating panel at `anchor` (below it, or above with `above`), the
+/// app's one look for menus. Returns `true` when it should close: Escape, or
+/// a tap anywhere outside it, which does nothing else.
+fn popover(ctx: &egui::Context, id: &str, anchor: egui::Rect, above: bool, width: f32, add: impl FnOnce(&mut egui::Ui)) -> bool {
+    let (pivot, at) = if above {
+        (egui::Align2::RIGHT_BOTTOM, anchor.right_top() - egui::vec2(0.0, SPACE_S))
+    } else {
+        (egui::Align2::RIGHT_TOP, anchor.right_bottom() + egui::vec2(0.0, SPACE_S))
+    };
+    // Never wider than the screen, with a margin on each side.
+    let width = width.min(ctx.screen_rect().width() - 2.0 * (SPACE_M + 16.0));
+    // An invisible layer over the page catches the tap that closes the menu,
+    // so it only closes it and does not also open what lies under it.
+    let shade = egui::Area::new(egui::Id::new(("popover-shade", id)))
+        .order(egui::Order::Middle)
+        .fixed_pos(egui::Pos2::ZERO)
+        .show(ctx, |ui| {
+            let screen = ctx.screen_rect();
+            ui.allocate_rect(screen, egui::Sense::click_and_drag())
+        })
+        .inner;
+    let tapped_outside = shade.clicked() || shade.drag_started() || shade.secondary_clicked();
+    let shown = egui::Area::new(egui::Id::new(("popover", id)))
+        .order(egui::Order::Foreground)
+        .pivot(pivot)
+        .fixed_pos(at)
+        .constrain(true)
+        .show(ctx, |ui| {
+            egui::Frame {
+                fill: ELEVATED,
+                stroke: stroke(1.0, border()),
+                corner_radius: RADIUS_XL,
+                inner_margin: egui::Margin::same(16),
+                shadow: egui::Shadow { offset: [0, 12], blur: 32, spread: 0, color: egui::Color32::from_black_alpha(120) },
+                ..Default::default()
+            }
+            .show(ui, |ui| {
+                ui.set_width(width);
+                ui.spacing_mut().item_spacing.y = 6.0;
+                add(ui);
+            });
+        });
+    let _ = shown;
+    tapped_outside || ctx.input(|i| i.key_pressed(egui::Key::Escape))
+}
+
 /// Text input of the login form; returns `true` when Enter was pressed in it.
 /// On the iPhone a native text field takes over while it is edited.
 fn login_input(ui: &mut egui::Ui, value: &mut String, secret: bool, hint: &str) -> bool {
@@ -3821,59 +3867,34 @@ impl App {
     /// The settings popup under the gear: downloads, speakers, sign out.
     fn settings_panel(&mut self, ctx: &egui::Context, anchor: egui::Rect) {
         let mut close = false;
-        egui::Area::new(egui::Id::new("settings"))
-            .order(egui::Order::Foreground)
-            .pivot(egui::Align2::RIGHT_TOP)
-            .fixed_pos(anchor.right_bottom() + egui::vec2(0.0, SPACE_S))
-            .show(ctx, |ui| {
-                egui::Frame {
-                    fill: ELEVATED,
-                    stroke: stroke(1.0, border()),
-                    corner_radius: RADIUS_XL,
-                    inner_margin: egui::Margin::same(16),
-                    shadow: egui::Shadow { offset: [0, 12], blur: 32, spread: 0, color: egui::Color32::from_black_alpha(120) },
-                    ..Default::default()
-                }
-                .show(ui, |ui| {
-                    ui.set_width(320.0);
-                    ui.spacing_mut().item_spacing.y = 6.0;
-                    ui.add(egui::Label::new(egui::RichText::new("Einstellungen").font(strong(TEXT_TITLE)).color(TEXT)));
-                    ui.add_space(SPACE_XS);
-                    let before = self.settings.downloads;
-                    ui.checkbox(&mut self.settings.downloads, "Fehlende Musik auf den Server laden");
-                    ui.add(egui::Label::new(
-                        egui::RichText::new(
-                            "Die Suche zeigt dann auch, was der Katalog hat und dein Server nicht. Ein Klick lädt den Song sofort und gibt Lidarr das ganze Album; „Alle Alben laden“ legt Künstler in Lidarr an.",
-                        )
+        let outside = popover(ctx, "settings", anchor, false, 320.0, |ui| {
+            ui.add(egui::Label::new(egui::RichText::new("Einstellungen").font(strong(TEXT_TITLE)).color(TEXT)));
+            ui.add_space(SPACE_XS);
+            let before = self.settings.downloads;
+            ui.checkbox(&mut self.settings.downloads, "Auch Musik zeigen, die noch fehlt");
+            ui.add(
+                egui::Label::new(
+                    egui::RichText::new("Suche und Künstler zeigen dann alles, was es gibt. Ein Tipp auf den Pfeil holt es auf deinen Server.")
                         .size(TEXT_SMALL)
                         .color(TEXT_WEAK),
-                    ).wrap());
-                    if before != self.settings.downloads {
-                        self.save_settings();
-                        if matches!(self.view, View::Search) {
-                            self.run_search(ctx);
-                        }
-                    }
-                    ui.add_space(SPACE_S);
-                    ui.separator();
-                    ui.add(egui::Label::new(egui::RichText::new("Lautsprecher (Music Assistant)").size(TEXT_SMALL).color(TEXT_WEAK)));
-                    login_field(ui, "Adresse", &mut self.settings.speakers_url, false, "https://music-assistant.…");
-                    login_field(ui, "Token", &mut self.settings.speakers_token, true, "");
-                    header_editor(ui, &mut self.settings.speakers_headers, "Header (optional, sonst die des Servers)", false);
-                    if quiet_link(ui, "Speichern").clicked() {
-                        self.save_settings();
-                        self.speakers = None;
-                        close = true;
-                    }
-                    ui.separator();
-                    if quiet_link(ui, "Abmelden").clicked() {
-                        self.logged_in = false;
-                        self.client = None;
-                        close = true;
-                    }
-                });
-            });
-        if close || ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+                )
+                .wrap(),
+            );
+            if before != self.settings.downloads {
+                self.save_settings();
+                if matches!(self.view, View::Search) {
+                    self.run_search(ctx);
+                }
+            }
+            ui.add_space(SPACE_S);
+            ui.separator();
+            if quiet_link(ui, "Abmelden").clicked() {
+                self.logged_in = false;
+                self.client = None;
+                close = true;
+            }
+        });
+        if close || outside {
             self.settings_open = false;
         }
     }
@@ -3916,27 +3937,7 @@ impl App {
     /// The popup above the speaker button: set Music Assistant up, or pick a speaker.
     fn speaker_picker(&mut self, ctx: &egui::Context, anchor: egui::Rect) {
         let mut close = false;
-        egui::Area::new(egui::Id::new("speakers"))
-            .order(egui::Order::Foreground)
-            .pivot(egui::Align2::RIGHT_BOTTOM)
-            .fixed_pos(anchor.right_top() - egui::vec2(0.0, SPACE_S))
-            .show(ctx, |ui| {
-                egui::Frame {
-                    fill: ELEVATED,
-                    stroke: stroke(1.0, border()),
-                    corner_radius: RADIUS_XL,
-                    inner_margin: egui::Margin::same(16),
-                    shadow: egui::Shadow {
-                        offset: [0, 12],
-                        blur: 32,
-                        spread: 0,
-                        color: egui::Color32::from_black_alpha(120),
-                    },
-                    ..Default::default()
-                }
-                .show(ui, |ui| {
-                    ui.set_width(300.0);
-                    ui.spacing_mut().item_spacing.y = 6.0;
+        let outside = popover(ctx, "speakers", anchor, true, 300.0, |ui| {
                     ui.add(egui::Label::new(egui::RichText::new("Abspielen auf").font(strong(TEXT_TITLE)).color(TEXT)));
                     // This Mac is always a choice: it takes the music back.
                     let here = self.casting.is_none();
@@ -3992,9 +3993,8 @@ impl App {
                             }
                         }
                     }
-                });
-            });
-        if close || ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+        });
+        if close || outside {
             self.speakers_open = false;
         }
     }
@@ -4860,6 +4860,10 @@ impl App {
 
     fn search_view(&mut self, ctx: &egui::Context, ui: &mut egui::Ui) {
         view_heading(ui, "Suche", None);
+        if self.search.trim().is_empty() {
+            empty_state(ui, Icon::Search, "Was möchtest du hören?", "Künstler, Alben oder Songs: aus deiner Bibliothek und allem, was es sonst gibt.");
+            return;
+        }
         let hit = self.search_hit.clone();
         let nothing = hit.artists.is_empty() && hit.albums.is_empty() && hit.songs.is_empty();
         if !self.ready.search && nothing {
