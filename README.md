@@ -1,54 +1,176 @@
 # klang
 
 A small, fast, native music client for **Navidrome** and any other
-**Subsonic/OpenSubsonic** server. Written in Rust with egui — one window,
-no browser engine, no web app, ~10 MB.
+**Subsonic/OpenSubsonic** server. Written in Rust with egui: one window, no
+browser engine, no web app, about 10 MB. The same code runs on macOS, on the
+iPhone and on Android, and speaks English and German.
 
-It exists because desktop Subsonic clients either cannot talk to a server that
+It exists because most Subsonic clients either cannot talk to a server that
 sits behind an authenticating reverse proxy, or carry a whole Chromium with
 them. klang sends the proxy's headers itself.
 
+<p>
+  <img src="docs/screenshots/desktop.jpg" alt="klang on macOS: the album grid" width="640">
+  <img src="docs/screenshots/phone-albums.jpg" alt="klang on a phone: albums" width="180">
+  <img src="docs/screenshots/phone-player.jpg" alt="klang on a phone: the player" width="180">
+</p>
+
 ## Features
 
-- Library browsing: albums (grid with covers), artists, playlists, search
-- Album and playlist views with track numbers, duration and one-click play
-- Queue: playing from a list keeps the list; previous/next, auto-advance at
-  the end of a track, click on the progress line to seek, volume and mute
-- Back/forward through the views visited
-- Hearts: heart a track in any list or in the player bar; stored on the
-  server (Subsonic `star`), so every client sees them; "Lieblingssongs" lists them
+- Albums (a grid of covers), artists, playlists, search as you type
+- Album, playlist and artist pages; artists lead with their best-known songs
+  (the server's top list via Last.fm if configured, else Deezer's charts, else
+  what was played most)
+- Queue: playing from a list keeps the list; play next, add to queue, remove,
+  reorder; shuffle; previous/next, seek, volume and mute
+- Hearts: stored on the server (Subsonic `star`), so every client sees them
+- Plays are counted on the server (Subsonic `scrobble`)
+- Streams start after the first seconds are in; the next song loads ahead
+- Offline: save albums, playlists or songs on the device and play them
+  without a connection
+- Lyrics: the server's own, else LRCLIB's; timed lines follow the music
+- Lock screen and Control Center on the iPhone (Now Playing, remote buttons),
+  playback in the background
 - Pictures from outside when the server has none: artist photos from
   Navidrome's agents, then Deezer; album covers from Deezer, then iTunes
-- Search as you type; the playing track's bars (and the logo) dance
-- The first track of an opened album or playlist, and the next track half a
-  minute before the current one ends, are fetched ahead, so play starts at once
-- Artist pages: "Beliebt" lists their best-known songs in this library (the
-  server's top list via Last.fm if configured, else Deezer's charts, else
-  what was played most), then the albums
-- Plays are counted on the server (Subsonic `scrobble`): "now playing" at the
-  start, a play after half the song or four minutes
-- Queue: right click a track for "Als Nächstes spielen" / "Zur Warteschlange
-  hinzufügen"; the queue button in the player bar shows what plays next
-  (click to jump, right click to move up or remove)
-- Streams start once the first 30 seconds are in; the rest loads while it plays
-- Speakers: send the queue to an Alexa (or Sonos, Chromecast, AirPlay) through
-  Music Assistant; set its URL and a token in the speaker picker
-- Back/forward also with ⌘[ ⌘] and the mouse's side buttons
-- Search goes beyond the library: below what the server has, "Im Katalog"
-  lists Deezer's artists and tracks that are missing, each with a button that
-  fetches it to the server (needs the `music-requests` service of the
-  homeserver: tracks the importer's way, artists through Lidarr)
-- Shuffle: "Zufällig" next to "Alles abspielen", and a toggle in the player bar
-  that reshuffles what is left of the queue (off restores the list's order)
-- Cover art, loaded lazily and cached as GPU textures
-- Plays MP3, FLAC, Ogg/Vorbis, WAV and AAC (Symphonia via rodio)
-- **Two auth layers**, because self-hosted servers usually sit behind a proxy:
-  - Subsonic token auth (`u`/`t`/`s`) for Navidrome itself
-  - any number of static headers for the proxy (`X-Api-Key` is only the
-    example; a Cloudflare Access pair or any custom header works the same),
-    and/or HTTP Basic
-- Settings stored in `~/Library/Application Support/klang/settings.json`
-- All network and audio work on background threads; the UI never blocks
+- The catalogue: search and artist pages also list what Deezer knows and your
+  library lacks, to browse
+- English and German, following the system language; switch it in the settings
+- Two auth layers, because self-hosted servers usually sit behind a proxy:
+  Subsonic token auth for Navidrome itself, plus any number of static headers
+  (`X-Api-Key`, a Cloudflare Access pair, …) and/or HTTP Basic for the proxy
+- Phone layout below 600 pt width: tabs, a mini player, a full-screen player,
+  swipes
+- With the optional server extensions (see below): fetch missing music to
+  your server from the catalogue, a play history shared between devices, and
+  playing on Alexa speakers
+
+## Connect
+
+Fill in the server URL, your Navidrome user and password. If a reverse proxy
+asks for its own credentials first, unfold **Gateway (optional)** and add them:
+
+| Field | Meaning |
+| --- | --- |
+| Server | `https://music.example.org` (no trailing slash needed) |
+| User / Password | your Navidrome login |
+| Gateway → Headers | name and value, sent on every request to the server; add as many rows as the proxy needs (`X-Api-Key` is only the placeholder) |
+| Gateway → Basic auth | sent as `Authorization: Basic …` when set |
+
+The gate credentials go to your server only, never to the outside services
+below. Settings are stored in `~/Library/Application Support/klang/settings.json`
+on macOS and in the app's own storage on iOS and Android. Older settings files
+with a single `api_key` are read as an `X-Api-Key` header row.
+
+## Build
+
+You need a Rust toolchain (`rustup`).
+
+macOS:
+
+```bash
+cargo build --release
+./target/release/klang
+./scripts/make-app.sh            # a double-clickable /Applications/klang.app
+```
+
+The bundle is unsigned; run `xattr -cr /Applications/klang.app` if Gatekeeper
+complains. `scripts/make-icon.py` draws the app icon into `assets/icon/`.
+
+iPhone (needs Xcode, `rustup target add aarch64-apple-ios aarch64-apple-ios-sim`):
+
+```bash
+./scripts/make-ios.sh sim        # Simulator build: target/ios/sim/klang.app
+./scripts/make-ios.sh device     # a device build; needs KLANG_IOS_IDENTITY and KLANG_IOS_PROFILE
+./scripts/install-iphone.sh      # build, sign with your Apple ID in Xcode (xcodegen) and install
+```
+
+Android (sideloaded APK; needs the Android SDK and NDK, `cargo install cargo-apk`
+and `rustup target add aarch64-linux-android`):
+
+```bash
+export ANDROID_HOME=~/Library/Android/sdk
+export ANDROID_NDK_ROOT=$(ls -d ~/Library/Android/sdk/ndk/* | tail -1)
+export CARGO_APK_RELEASE_KEYSTORE=~/.android/klang-release.keystore
+export CARGO_APK_RELEASE_KEYSTORE_PASSWORD=…
+cargo apk build --release --lib  # -> target/release/apk/klang.apk
+```
+
+Keep the keystore: an update installs over the old app only with the same key.
+
+**Forks:** the bundle id / Android package `cloud.laudinger.klang` (in
+`Cargo.toml`, `ios/project.yml`, `scripts/`) belongs to the original app.
+Change it to your own reverse domain before you sign and ship a build.
+
+`cargo test` renders the real UI headlessly into `target/preview/*.png`, in
+German and English, which is how layout changes are checked without opening a
+window. Against a real server, on request only:
+`KLANG_BASE=… KLANG_USER=… KLANG_PASSWORD=… cargo test live_server -- --ignored`.
+
+## Optional server extensions
+
+klang works with a plain Navidrome. Two optional HTTP services, reachable on
+the **same base URL** as Navidrome and behind the **same gate** (klang sends
+the same headers and Basic auth), unlock more. klang probes both once after
+login: a service counts as present only if its probe answers with a 2xx
+status and a JSON array. Anything else (404, an HTML error page, a timeout)
+means absent, and the features that need it are hidden.
+
+All bodies are JSON. Ids are Navidrome's (Subsonic) ids unless noted.
+
+### `klang-requests`: fetch missing music, shared history
+
+Without it the catalogue only browses (no fetch buttons), and the history
+falls back to Navidrome's recently played albums.
+
+| Request | Body | Answer |
+| --- | --- | --- |
+| `GET {base}/klang-requests/` (the probe) | | array of requests, newest first |
+| `POST {base}/klang-requests/track` | `{"artist", "title", "album"}` | one request |
+| `POST {base}/klang-requests/artist` | `{"name"}`: fetch every album of the artist | one request |
+| `GET {base}/klang-requests/history` | | array of places, newest first |
+| `POST {base}/klang-requests/history` | one place | any 2xx |
+
+A **request**: `{"id", "kind": "track" | "artist", "state": "queued" | "loading" | "done" | "failed", "detail", "artist", "title", "name"}`.
+`detail` is a short reason shown next to a failed one; `name` is the artist of
+an `artist` request. klang polls `GET /klang-requests/` every few seconds while
+one of its requests is `queued` or `loading`, matches them by artist and
+title, and once a track is `done` looks it up in Navidrome (by artist) to play
+it. How the service gets the music (Lidarr, a downloader, a person) is up to
+it; it only has to end up in Navidrome's library.
+
+A **place**: `{"kind": "album" | "playlist" | "artist" | "favorites", "id", "name", "cover"}`,
+where `cover` is a Navidrome cover art id (or klang's own picture key). klang
+posts one whenever music starts from an album, playlist, artist page or the
+favorites.
+
+### `klang-echo`: play on speakers
+
+Without it there is no speaker button. The service plays Navidrome songs on
+speakers (for example Alexa devices) that stream from the server themselves;
+klang only sends ids and commands.
+
+| Request | Body | Answer |
+| --- | --- | --- |
+| `GET {base}/klang-echo/speakers` (the probe) | | `[{"id", "name", "kind"}]`, `kind` e.g. `"alexa"` |
+| `POST {base}/klang-echo/play` | `{"device", "song_ids": [...], "offset_ms"}` | any 2xx |
+| `POST {base}/klang-echo/control` | `{"device", "action": "pause" \| "resume" \| "volume", "volume"}` | any 2xx |
+| `GET {base}/klang-echo/status?device={id}` | | `{"song_id", "position_ms", "playing"}` |
+
+`device` is a speaker's `id`. `play` plays the songs in order, the first from
+`offset_ms`. `volume` is 0.0–1.0 and only set with `"action": "volume"`
+(otherwise `null`). `status` answers with an empty `song_id` when the speaker
+is idle; klang asks every 3 seconds while it plays there. On errors, answer
+with a non-2xx status and `{"error": "…"}`, which klang shows.
+
+## Privacy
+
+klang talks to your server and, without any account or key, to a few public
+services: the Deezer API (catalogue search, artist pages, pictures and top
+lists), the iTunes Search API (album covers your server lacks) and LRCLIB
+(lyrics). Artist photos also come from the image URLs Navidrome's artist info
+names (usually Last.fm). Those services get artist, album and song names,
+never your server address or credentials. There is no analytics, no tracking and no account of ours.
 
 ## Fonts
 
@@ -56,85 +178,15 @@ The UI is set in [Inter](https://rsms.me/inter/) (regular and semibold, Latin
 subsets), embedded from `assets/fonts/` under the SIL Open Font License
 (`assets/fonts/OFL.txt`).
 
-## Build
+## Deutsch
 
-```bash
-cargo build --release
-./target/release/klang
-```
-
-macOS app bundle (double-clickable):
-
-```bash
-./scripts/make-app.sh            # -> /Applications/klang.app
-```
-
-It carries the app icon (`scripts/make-icon.py` draws it into
-`assets/icon/`). A local `post-commit` hook can rebuild the bundle after every
-commit:
-
-```bash
-printf '#!/bin/sh\n(nohup ./scripts/make-app.sh >/tmp/klang-make-app.log 2>&1 &)\n' > .git/hooks/post-commit
-chmod +x .git/hooks/post-commit
-```
-
-The bundle is unsigned; `xattr -cr /Applications/klang.app` if Gatekeeper
-complains.
-
-`cargo test` renders the real UI headlessly into `target/preview/*.png`, which
-is how layout changes get checked without opening a window.
-
-## Phone (Android and iPhone)
-
-The same app runs on phones; below 600 pt width it lays itself out with tabs,
-a mini player and a full-screen player.
-
-Android (APK, sideloaded; needs the Android SDK/NDK and `cargo install cargo-apk`):
-
-```bash
-export PATH=~/.cargo/bin:$PATH ANDROID_HOME=~/Library/Android/sdk
-export ANDROID_NDK_ROOT=$(ls -d ~/Library/Android/sdk/ndk/* | tail -1)
-export CARGO_APK_RELEASE_KEYSTORE=~/.android/klang-release.keystore
-export CARGO_APK_RELEASE_KEYSTORE_PASSWORD="$(cat ~/.android/klang-release.pass)"
-cargo apk build --release --lib       # -> target/release/apk/klang.apk
-```
-
-Keep the keystore: an update installs over the old app only with the same key.
-
-iPhone:
-
-```bash
-./scripts/make-ios.sh sim       # Simulator build, target/ios/sim/klang.app
-./scripts/make-ios.sh device    # a real iPhone; needs KLANG_IOS_IDENTITY and KLANG_IOS_PROFILE
-```
-
-On iOS 27 winit's window is attached to the UIScene by hand (`attach_to_scene`);
-on Android TLS uses Mozilla's roots, as the system store needs the JVM.
-
-## Connect
-
-Fill in the server URL, your Navidrome user and password. If a reverse proxy
-asks for its own credentials first, add them too:
-
-| Field | Meaning |
-| --- | --- |
-| Server | `https://music.example.org` (no trailing slash needed) |
-| Benutzer / Passwort | Navidrome login |
-| Gateway → Header | name and value, sent on every request; add as many rows as the proxy needs (`X-Api-Key` is just the placeholder) |
-| Gateway → Basic Auth | sent as `Authorization: Basic …` when set |
-
-Older settings files with a single `api_key` are read as an `X-Api-Key`
-header row.
-
-## Status
-
-Early but usable. The next things worth adding:
-
-- queue with next/previous and shuffle
-- seek bar and gapless playback
-- offline cache
-- scrobbling
-- artist images (currently album covers only)
+klang ist ein schneller, nativer Musik-Client für Navidrome und andere
+Subsonic-Server, für macOS, iPhone und Android. Die App spricht Deutsch und
+Englisch und folgt der Systemsprache; in den Einstellungen lässt sich die
+Sprache fest wählen. Zum Verbinden reichen Server-Adresse, Benutzer und
+Passwort; steht ein Reverse-Proxy davor, kommen seine Header oder Basic-Auth
+unter „Gateway (optional)“ dazu. Die optionalen Server-Erweiterungen und das,
+was die App nach außen schickt, sind oben beschrieben.
 
 ## License
 
