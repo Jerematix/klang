@@ -336,23 +336,38 @@ pub fn wish_key(artist: &str, title: &str) -> String {
     format!("{}|{}{}", loose(artist), loose(&bare_title(title)), version_marks(title))
 }
 
-/// What makes a recording another version, as "+live" or "+remix+acoustic":
-/// "Synchronize (Live From Vienna)" is not "Synchronize", although the bare
-/// titles agree. Empty for the plain song. The server's importer uses the
-/// same words (playlist-import/import.py, `marks`).
+/// What makes a recording another version, as "+live" or "+remix": only
+/// what stands next to the song's own name counts, so "Synchronize (Live From
+/// Vienna)" and "Tainted Love - FM4 Session" are live, "Live Forever" is the
+/// studio song. A live take is never the studio song. The server's importer
+/// uses the same words (playlist-import/import.py, `marks`).
 fn version_marks(title: &str) -> String {
-    const WORDS: [&str; 22] = [
-        "live", "remix", "acoustic", "akustik", "demo", "instrumental", "unplugged", "reprise", "rework",
-        "bootleg", "slowed", "nightcore", "karaoke", "acapella", "orchestral", "symphonic", "cover", "vip",
-        "hardtekk", "tekk", "hardstyle", "mashup",
+    const WORDS: [&str; 25] = [
+        "live", "session", "unplugged", "concert", "rockpalast", "remix", "acoustic", "akustik", "demo",
+        "instrumental", "reprise", "rework", "bootleg", "slowed", "nightcore", "karaoke", "acapella", "orchestral",
+        "symphonic", "cover", "vip", "hardtekk", "tekk", "hardstyle", "mashup",
     ];
-    let lower = title.to_lowercase().replace('_', " ");
-    let words: Vec<&str> = lower.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).collect();
-    let mut found: Vec<&str> = WORDS.iter().copied().filter(|word| words.contains(word)).collect();
-    if words.windows(2).any(|pair| pair == ["sped", "up"]) {
+    let split = |text: &str| -> Vec<String> {
+        text.to_lowercase().split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).map(str::to_owned).collect()
+    };
+    let mut words = split(title);
+    // The song's own name is not a version: take it out once.
+    let name = split(&bare_title(title));
+    if !name.is_empty() {
+        if let Some(start) = (0..=words.len().saturating_sub(name.len())).find(|&i| words.get(i..i + name.len()) == Some(&name[..])) {
+            words.drain(start..start + name.len());
+        }
+    }
+    let mut found: Vec<&str> = WORDS
+        .iter()
+        .copied()
+        .filter(|word| words.iter().any(|w| w == word))
+        .map(|word| if matches!(word, "session" | "unplugged" | "concert" | "rockpalast") { "live" } else { word })
+        .collect();
+    if words.windows(2).any(|pair| pair[0] == "sped" && pair[1] == "up") {
         found.push("spedup");
     }
-    if words.windows(2).any(|pair| pair == ["a", "cappella"]) || words.contains(&"acappella") {
+    if words.windows(2).any(|pair| pair[0] == "a" && pair[1] == "cappella") || words.iter().any(|w| w == "acappella") {
         found.push("acapella");
     }
     found.sort_unstable();
@@ -1638,6 +1653,9 @@ mod version_tests {
         assert_eq!(wish_key("Milky Chance", "Synchronize (Live From Vienna)"), wish_key("Milky Chance", "Synchronize (Live)"));
         assert_eq!(wish_key("Milky Chance", "Stolen Dance (Remastered 2019)"), wish_key("Milky Chance", "Stolen Dance"));
         assert_eq!(wish_key("Oasis", "Live Forever"), wish_key("Oasis", "Live Forever"));
+        assert_ne!(wish_key("Oasis", "Live Forever (Live at Knebworth)"), wish_key("Oasis", "Live Forever"));
+        assert_eq!(wish_key("Milky Chance", "Tainted Love (FM4 Session)"), wish_key("Milky Chance", "Tainted Love (Live From Vienna)"));
+        assert_eq!(wish_key("Milky Chance", "Alive"), wish_key("Milky Chance", "Alive"));
         assert_ne!(wish_key("A", "Song (Sped Up)"), wish_key("A", "Song"));
     }
 }
