@@ -335,7 +335,7 @@ fn run(rx: Receiver<Command>, shared: Arc<Mutex<PlayerState>>, shared_current: A
             }
             Some(Command::Volume(level)) => {
                 volume = level;
-                sink.set_volume(level);
+                sink.set_volume(audible(level));
             }
             Some(Command::Seek(seconds)) => {
                 if sink.try_seek(Duration::from_secs(seconds)).is_ok() {
@@ -359,7 +359,7 @@ fn run(rx: Receiver<Command>, shared: Arc<Mutex<PlayerState>>, shared_current: A
                         _ => {
                             sink.stop();
                             sink = rodio::Sink::connect_new(stream.mixer());
-                            sink.set_volume(volume);
+                            sink.set_volume(audible(volume));
                         }
                     }
                     starved = false;
@@ -464,6 +464,20 @@ fn run(rx: Receiver<Command>, shared: Arc<Mutex<PlayerState>>, shared_current: A
     }
 }
 
+/// Silent test runs: `--muted` on the command line (also as an iOS launch
+/// argument) or `KLANG_MUTED=1` play everything at volume 0.
+pub fn muted() -> bool {
+    static MUTED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *MUTED.get_or_init(|| {
+        std::env::args().any(|arg| arg == "--muted")
+            || std::env::var("KLANG_MUTED").is_ok_and(|value| !value.is_empty() && value != "0")
+    })
+}
+
+fn audible(volume: f32) -> f32 {
+    if muted() { 0.0 } else { volume }
+}
+
 fn tell(notify: &Option<Notify>, item: Option<&Item>, elapsed: u64, playing: bool) {
     if let Some(notify) = notify {
         notify(item, elapsed, playing);
@@ -524,7 +538,7 @@ const HIGH_WATER: u64 = 320 * 1024;
 fn start(sink: &mut rodio::Sink, stream: &rodio::OutputStream, volume: f32, track: Track, shared: &Arc<Mutex<PlayerState>>) -> bool {
     sink.stop();
     *sink = rodio::Sink::connect_new(stream.mixer());
-    sink.set_volume(volume);
+    sink.set_volume(audible(volume));
     // The length lets the decoder seek without reading to the end.
     let total = track.download.progress().1;
     let mut decoder = rodio::Decoder::builder().with_data(track).with_seekable(true);

@@ -1185,3 +1185,61 @@ fn preview_tv() {
     shot.press(&[ArrowDown]);
     shot.shot("46-tv-settings", None);
 }
+
+impl Shot {
+    /// Average milliseconds per frame: building the UI, and tessellating it.
+    fn bench(&mut self, name: &str, frames: usize) {
+        self.ctx.set_pixels_per_point(3.0);
+        for _ in 0..20 {
+            let _ = self.frame(None, None);
+        }
+        let (mut build, mut tess) = (0.0, 0.0);
+        for index in 0..frames {
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::default(), self.size)),
+                time: Some(self.time),
+                ..Default::default()
+            };
+            self.time += 0.04;
+            let started = std::time::Instant::now();
+            let output = self.ctx.run(input, |ctx| {
+                self.app.pump(ctx);
+                self.app.playback.playing = true;
+                self.app.playback.active = true;
+                self.app.draw(ctx);
+            });
+            let built = std::time::Instant::now();
+            let primitives = self.ctx.tessellate(output.shapes, output.pixels_per_point);
+            build += (built - started).as_secs_f64();
+            tess += built.elapsed().as_secs_f64();
+            if index == 0 {
+                let triangles: usize = primitives.iter().map(|p| match &p.primitive { egui::epaint::Primitive::Mesh(m) => m.indices.len() / 3, _ => 0 }).sum();
+                eprintln!("  {} primitives, {triangles} triangles", primitives.len());
+            }
+            std::hint::black_box(primitives);
+        }
+        let n = frames as f64;
+        eprintln!("bench {name}: build {:.2} ms, tessellate {:.2} ms per frame", build / n * 1e3, tess / n * 1e3);
+    }
+}
+
+/// `cargo test --release --lib bench_phone -- --ignored --nocapture`
+#[test]
+#[ignore]
+fn bench_phone() {
+    let mut shot = Shot::new(PHONE);
+    let all = library();
+    for (name, view) in [("albums", View::Albums), ("album", View::Album { id: "al-1".into() }), ("now-playing", View::NowPlaying)] {
+        shot.scene(PHONE);
+        shot.covers(&ids(&album_ids(&all)));
+        shot.app.albums = all.clone();
+        shot.app.album = Some(all[0].clone());
+        shot.app.songs = tracks();
+        shot.app.view = view;
+        shot.app.back = vec![View::Albums];
+        shot.app.now_playing = Some(tracks()[2].clone());
+        shot.app.queue = tracks();
+        shot.playing = Some(true);
+        shot.bench(name, 200);
+    }
+}
