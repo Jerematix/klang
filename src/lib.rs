@@ -1357,6 +1357,8 @@ enum View {
     CatalogueAlbum { id: u64, title: String },
     Album { id: String },
     Playlist { id: String, name: String },
+    /// A podcast's episodes, by its feed.
+    Podcast { feed: String, title: String },
 }
 
 enum Msg {
@@ -1387,6 +1389,12 @@ enum Msg {
     History(Vec<Recent>),
     /// Catalogue results for a query.
     Catalogue(String, CatalogueHit),
+    /// Podcasts found for the search named.
+    PodcastHits(String, Vec<api::Podcast>),
+    PodcastPage(String, Result<api::PodcastPage, String>),
+    /// The downloaded episodes of the show named, as library songs.
+    PodcastSongs(String, Vec<Song>),
+    Podcasts(Vec<api::Podcast>),
     /// A wish was sent (or not), filed under its key.
     Wished(String, Result<Request, String>),
     /// The server's wishes as they stand now.
@@ -1886,6 +1894,8 @@ struct App {
     /// The top songs above are known (from the disk cache or the server), so
     /// the page shows them and not placeholder rows.
     artist_top_ready: bool,
+    /// Height of the page under the top bar, for views that fit it (the phone's player).
+    page_height: f32,
     album: Option<Album>,
     songs: Vec<Song>,
     playlists: Vec<Playlist>,
@@ -1907,6 +1917,12 @@ struct App {
     catalogue_album: Option<CatalogueAlbumPage>,
     /// Library songs of the catalogue page's artist, by wish key.
     catalogue_library: HashMap<String, Song>,
+    podcast_hits: Vec<api::Podcast>,
+    podcast_page: Option<api::PodcastPage>,
+    podcast_songs: Vec<Song>,
+    /// Subscribed podcasts, shown with the playlists.
+    podcasts: Vec<api::Podcast>,
+    podcast_checked: f64,
     /// The wish key of a song to play as soon as it is on the server.
     play_on_arrival: Option<String>,
     /// The action sheet on a phone: for this song, and whether it sits in the queue.
@@ -2019,7 +2035,10 @@ fn write_top_songs(server: &str, artist: &str, songs: &[Song]) {
 fn skeleton_songs(ui: &mut egui::Ui, count: usize, columns: Columns) {
     let columns = if ui.available_width() < NARROW { Columns { artist: false, album: false } } else { columns };
     let cells = cells(ui.available_width(), columns);
-    song_header(ui, &cells);
+    // A phone's list needs no column captions: title and length speak for themselves.
+    if cells.more.is_none() {
+        song_header(ui, &cells);
+    }
     ui.spacing_mut().item_spacing.y = 0.0;
     let touch = cells.more.is_some();
     let time = ui.input(|input| input.time);
@@ -2104,6 +2123,7 @@ impl App {
             artist_albums: Vec::new(),
             artist_top: Vec::new(),
             artist_top_ready: false,
+            page_height: 800.0,
             album: None,
             songs: Vec::new(),
             playlists: Vec::new(),
@@ -2120,6 +2140,11 @@ impl App {
             catalogue_artist: None,
             catalogue_album: None,
             catalogue_library: HashMap::new(),
+            podcast_hits: Vec::new(),
+            podcast_page: None,
+            podcast_songs: Vec::new(),
+            podcasts: Vec::new(),
+            podcast_checked: 0.0,
             play_on_arrival: None,
             sheet: None,
             settings_open: false,
@@ -2313,6 +2338,16 @@ impl App {
                 }
                 self.load_library_of(ctx, name);
             }
+            View::Podcast { feed, .. } => {
+                if self.podcast_page.as_ref().map(|page| &page.podcast.feed) != Some(feed) {
+                    self.podcast_page = None;
+                    self.podcast_songs.clear();
+                }
+                self.load_podcast(ctx, feed);
+            }
+            View::Playlists if self.extensions.requests => {
+                self.spawn(ctx, |client| Msg::Podcasts(client.podcasts().unwrap_or_default()));
+            }
             View::CatalogueAlbum { id, .. } => {
                 if self.catalogue_album.as_ref().map(|page| page.album.id) != Some(*id) {
                     self.catalogue_album = None;
@@ -2411,6 +2446,24 @@ impl App {
         );
     }
 
+    /// The page of a song's artist: by id when the server gave one, else
+    /// found by name among the artists.
+    fn open_artist_of(&mut self, ctx: &egui::Context, song: &Song) {
+        let name = api::credited(&song.artist).first().map(|name| name.to_string()).unwrap_or_else(|| song.artist.clone());
+        let id = if song.artist_id.is_empty() {
+            self.artists.iter().find(|artist| artist.name.eq_ignore_ascii_case(&name)).map(|artist| artist.id.clone()).unwrap_or_default()
+        } else {
+            song.artist_id.clone()
+        };
+        if id.is_empty() {
+            self.search = name;
+            self.navigate(ctx, View::Search);
+            self.run_search(ctx);
+            return;
+        }
+        self.navigate(ctx, View::ArtistAlbums { id, name: song.artist.clone() });
+    }
+
     fn load_artist(&mut self, ctx: &egui::Context, id: &str, name: &str) {
         self.artist_albums.clear();
         // Last time's top songs show at once; the server's answer replaces them.
@@ -2450,6 +2503,12 @@ impl App {
         self.navigate(ctx, View::Search);
         self.ready.search = false;
         let catalogue_query = query.clone();
+        if self.extensions.requests {
+            let wanted = query.clone();
+            self.spawn(ctx, move |client| Msg::PodcastHits(wanted.clone(), client.podcast_search(&wanted).unwrap_or_default()));
+        } else {
+            self.podcast_hits.clear();
+        }
         self.spawn(ctx, move |client| match client.search(&query) {
             Ok(hit) => Msg::Search(query, hit),
             Err(error) => Msg::Error(error),
@@ -2520,9 +2579,12 @@ impl App {
         let columns = if ui.available_width() < NARROW { Columns { artist: false, album: false } } else { Columns::BOTH };
         let cells = cells(ui.available_width(), columns);
         section_heading(ui, t(Key::NowPlaying));
-        song_header(ui, &cells);
+        // A phone's list needs no column captions: title and length speak for themselves.
+        if cells.more.is_none() {
+            song_header(ui, &cells);
+        }
         ui.spacing_mut().item_spacing.y = 0.0;
-        match self.song_row(ui, &now, &cells, true) {
+        match self.song_row(ui, &now, &cells, true, 0) {
             RowAction::Heart => self.toggle_heart(ctx, &now.id),
             RowAction::Sheet => self.sheet = Some((now.clone(), false)),
             _ => {}
@@ -2552,7 +2614,7 @@ impl App {
         }
         ui.spacing_mut().item_spacing.y = 0.0;
         for (offset, song) in upcoming.iter().enumerate() {
-            match self.song_row(ui, song, &cells, true) {
+            match self.song_row(ui, song, &cells, true, offset as u64 + 1) {
                 RowAction::Play => self.play(ctx, song),
                 RowAction::Heart => self.toggle_heart(ctx, &song.id),
                 RowAction::Remove => {
@@ -3265,6 +3327,7 @@ impl App {
             View::ArtistAlbums { id, .. } => format!("artist/{id}"),
             View::Album { id } => format!("album/{id}"),
             View::Playlist { id, .. } => format!("playlist/{id}"),
+            View::Podcast { feed, .. } => format!("podcast/{feed}"),
         }
     }
 
@@ -3352,6 +3415,26 @@ impl App {
                         self.lyric_line = None;
                     }
                 }
+                Msg::PodcastHits(query, hits) => {
+                    if query == self.search.trim() {
+                        self.podcast_hits = hits;
+                    }
+                }
+                Msg::PodcastPage(feed, Ok(page)) => {
+                    if matches!(&self.view, View::Podcast { feed: shown, .. } if *shown == feed) {
+                        let show = page.podcast.title.clone();
+                        self.podcast_page = Some(page);
+                        self.spawn(ctx, move |client| Msg::PodcastSongs(show.clone(), client.podcast_songs(&show).unwrap_or_default()));
+                    }
+                }
+                Msg::PodcastPage(_, Err(error)) => self.status = Some(error),
+                Msg::PodcastSongs(show, songs) => {
+                    if self.podcast_page.as_ref().is_some_and(|page| page.podcast.title == show) {
+                        self.learn_hearts(&songs);
+                        self.podcast_songs = songs;
+                    }
+                }
+                Msg::Podcasts(podcasts) => self.podcasts = podcasts,
                 Msg::Catalogue(query, hit) => {
                     if query == self.search.trim() {
                         self.catalogue = Some(hit);
@@ -3681,7 +3764,7 @@ impl App {
             .fixed_pos(screen.min)
             .show(ctx, |ui| {
                 let (rect, response) = ui.allocate_exact_size(screen.size(), egui::Sense::click());
-                ui.painter().rect_filled(rect, 0.0, egui::Color32::from_black_alpha(150));
+                ui.painter().rect_filled(rect, 0.0, egui::Color32::from_black_alpha(120));
                 close |= response.clicked();
             });
         let hearted = self.hearts.contains(&song.id);
@@ -3709,8 +3792,10 @@ impl App {
         }
         let height = 76.0 + actions.len() as f32 * 56.0 + safe_bottom() + SPACE_L;
         let mut chosen = None;
+        // A layer above the shade: in the same layer a tap on the shade would
+        // bring it to the front, and it would dim the sheet too.
         egui::Area::new(egui::Id::new("sheet"))
-            .order(egui::Order::Foreground)
+            .order(egui::Order::Tooltip)
             .fixed_pos(egui::pos2(screen.left(), screen.bottom() - height))
             .show(ctx, |ui| {
                 let rect = egui::Rect::from_min_size(egui::pos2(screen.left(), screen.bottom() - height), egui::vec2(screen.width(), height));
@@ -3880,7 +3965,9 @@ impl App {
             header_glow(ui, tint, ui.available_width());
         }
         let width = ui.available_width();
-        let side = (width - SPACE_L * 2.0).min(420.0);
+        // The cover gives way so title, transport and buttons fit below it.
+        let below = SPACE_L + SPACE_XL + 56.0 + SPACE_L + 110.0 + SPACE_L + CONTROL + if self.casting.is_some() { 32.0 } else { 0.0 };
+        let side = (width - SPACE_L * 2.0).min(420.0).min((self.page_height - below).max(160.0));
         ui.add_space(SPACE_L);
         let (row, _) = ui.allocate_exact_size(egui::vec2(width, side), egui::Sense::hover());
         let cover = egui::Rect::from_center_size(row.center(), egui::vec2(side, side));
@@ -3900,7 +3987,14 @@ impl App {
         let artist = text_line(ui, &song.artist, text_width, font(TEXT_BODY), TEXT_WEAK, egui::Align::Min);
         let title_height = title.size().y;
         ui.painter().galley(block.left_top(), title, TEXT);
-        ui.painter().galley(block.left_top() + egui::vec2(0.0, title_height + 2.0), artist, TEXT_WEAK);
+        // The artist's name leads to their page.
+        let artist_rect = egui::Rect::from_min_size(block.left_top() + egui::vec2(0.0, title_height + 2.0), artist.size());
+        let to_artist = ui.interact(artist_rect.expand(6.0), ui.id().with("np-artist"), egui::Sense::click());
+        let artist_color = if to_artist.hovered() || to_artist.is_pointer_button_down_on() { TEXT } else { TEXT_WEAK };
+        ui.painter().galley(artist_rect.min, artist, artist_color);
+        if to_artist.clicked() {
+            self.open_artist_of(ctx, &song);
+        }
         let hearted = self.hearts.contains(&song.id);
         if ui.interact(heart, ui.id().with("np-heart"), egui::Sense::click()).clicked() {
             self.toggle_heart(ctx, &song.id);
@@ -4956,9 +5050,13 @@ impl App {
                     self.tv_now_playing(ctx, ui);
                     return;
                 }
+                // The phone's player fits the screen: nothing to scroll there.
+                let fixed = is_phone(ctx) && matches!(self.view, View::NowPlaying);
+                self.page_height = ui.available_height() - f32::from(inner.top) - f32::from(inner.bottom);
                 egui::ScrollArea::vertical()
                     .id_salt(self.view_key())
                     .auto_shrink([false, false])
+                    .scroll_source(if fixed { egui::scroll_area::ScrollSource::NONE } else { egui::scroll_area::ScrollSource::ALL })
                     .show(ui, |ui| {
                         // The D-pad moved the focus out of view: bring it in.
                         if let Some(rect) = self.tv.as_mut().and_then(|tv| tv.reveal.take()) {
@@ -4988,6 +5086,13 @@ impl App {
             View::Playlists => {
                 view_heading(ui, "Playlists", (!self.playlists.is_empty()).then(|| self.playlists.len().to_string()));
                 self.playlist_grid(ctx, ui);
+                if !self.podcasts.is_empty() {
+                    ui.add_space(SPACE_XL);
+                    section_heading(ui, t(Key::Podcasts));
+                    ui.add_space(SPACE_S);
+                    let podcasts = self.podcasts.clone();
+                    self.podcast_tiles(ctx, ui, &podcasts);
+                }
             }
             View::Search => {
                 // A TV has no top bar: the field leads the page.
@@ -5002,6 +5107,7 @@ impl App {
             View::CatalogueArtist { .. } => self.catalogue_artist_view(ctx, ui),
             View::CatalogueAlbum { .. } => self.catalogue_album_view(ctx, ui),
             View::Queue => self.queue_view(ctx, ui),
+            View::Podcast { .. } => self.podcast_view(ctx, ui),
             View::NowPlaying => self.now_playing_view(ctx, ui),
             View::Favorites => {
                 let count = self.ready.songs.then(|| self.songs.len().to_string());
@@ -5651,7 +5757,7 @@ impl App {
         // empty catalogue too (or none asked) makes it t(Key::NothingFound).
         let catalogue_has = self.settings.downloads
             && self.catalogue.as_ref().is_some_and(|c| !c.artists.is_empty() || !c.tracks.is_empty());
-        if nothing && !catalogue_has {
+        if nothing && !catalogue_has && self.podcast_hits.is_empty() {
             empty_state(
                 ui,
                 Icon::Search,
@@ -5677,9 +5783,151 @@ impl App {
             ui.add_space(SPACE_XS);
             self.song_list(ctx, ui, &hit.songs, Columns::BOTH);
         }
+        if !self.podcast_hits.is_empty() {
+            ui.add_space(SPACE_M);
+            section_label(ui, t(Key::Podcasts));
+            ui.add_space(SPACE_XS);
+            let hits = self.podcast_hits.clone();
+            self.podcast_tiles(ctx, ui, &hits);
+        }
         if self.settings.downloads {
             self.catalogue_section(ctx, ui, &hit);
         }
+    }
+
+    fn podcast_tiles(&mut self, ctx: &egui::Context, ui: &mut egui::Ui, podcasts: &[api::Podcast]) {
+        let card = tile_width(ui.available_width(), SPACE_L, 150.0, 200.0);
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = egui::vec2(SPACE_L, SPACE_XL);
+            for podcast in podcasts {
+                let cover = format!("{URL_PICTURE}{}", podcast.picture);
+                self.ensure_cover(ctx, &cover);
+                let id = format!("podcast-{}", podcast.feed);
+                if self.tile(ui, &id, &cover, &podcast.title, &podcast.author, card, false, false) != TileAction::None {
+                    self.navigate(ctx, View::Podcast { feed: podcast.feed.clone(), title: podcast.title.clone() });
+                }
+            }
+        });
+    }
+
+    fn load_podcast(&mut self, ctx: &egui::Context, feed: &str) {
+        self.podcast_checked = ctx.input(|i| i.time);
+        let feed = feed.to_owned();
+        self.spawn(ctx, move |client| Msg::PodcastPage(feed.clone(), client.podcast(&feed)));
+    }
+
+    /// A podcast: picture and name, subscribe and "new episodes automatically",
+    /// then the episodes: play what is on the server, fetch the rest.
+    fn podcast_view(&mut self, ctx: &egui::Context, ui: &mut egui::Ui) {
+        let View::Podcast { feed, title } = self.view.clone() else { return };
+        let Some(page) = self.podcast_page.clone().filter(|page| page.podcast.feed == feed) else {
+            view_heading(ui, &title, None);
+            loading_state(ui, t(Key::LoadingPodcast));
+            return;
+        };
+        // Episodes on their way: look again every few seconds.
+        let now = ctx.input(|i| i.time);
+        let busy = page.episodes.iter().any(|episode| matches!(episode.state.as_str(), "queued" | "loading" | "done") && !self.podcast_has(&episode.title));
+        if busy {
+            if now - self.podcast_checked > 5.0 {
+                self.load_podcast(ctx, &feed);
+            }
+            ctx.request_repaint_after(std::time::Duration::from_secs(1));
+        }
+        let picture = format!("{URL_PICTURE}{}", page.podcast.picture);
+        self.ensure_cover(ctx, &picture);
+        let side = if is_phone(ctx) { 112.0 } else { 160.0 };
+        ui.horizontal(|ui| {
+            let (rect, _) = ui.allocate_exact_size(egui::vec2(side, side), egui::Sense::hover());
+            self.paint_cover(ui, &picture, rect, RADIUS_L);
+            ui.add_space(SPACE_M);
+            ui.vertical(|ui| {
+                ui.set_max_width(ui.available_width());
+                ui.add(egui::Label::new(egui::RichText::new("PODCAST").font(strong(TEXT_CAPTION)).color(ACCENT)));
+                ui.add(egui::Label::new(egui::RichText::new(&page.podcast.title).font(strong(TEXT_HEADING - 2.0)).color(TEXT)).wrap());
+                if !page.podcast.author.is_empty() {
+                    ui.add(egui::Label::new(egui::RichText::new(&page.podcast.author).size(TEXT_SMALL).color(TEXT_WEAK)).wrap());
+                }
+            });
+        });
+        ui.add_space(SPACE_L);
+        let mut change = None;
+        if page.subscribed {
+            ui.horizontal_wrapped(|ui| {
+                if ui.add(egui::Button::new(egui::RichText::new(t(Key::Subscribed)).size(TEXT_BODY)).min_size(egui::vec2(0.0, CONTROL))).clicked() {
+                    change = Some((false, false));
+                }
+                let mut auto = page.auto;
+                if ui.checkbox(&mut auto, t(Key::AutoEpisodes)).changed() {
+                    change = Some((true, auto));
+                }
+            });
+        } else if accent_button(ui, None, t(Key::Subscribe), 180.0).clicked() {
+            change = Some((true, true));
+        }
+        if let Some((subscribed, auto)) = change {
+            let feed = feed.clone();
+            self.spawn(ctx, move |client| Msg::PodcastPage(feed.clone(), client.podcast_subscribe(&feed, subscribed, auto)));
+        }
+        if !page.description.is_empty() {
+            ui.add_space(SPACE_M);
+            ui.add(egui::Label::new(egui::RichText::new(&page.description).size(TEXT_SMALL).color(TEXT_WEAK)).wrap());
+        }
+        ui.add_space(SPACE_L);
+        if page.episodes.is_empty() {
+            empty_state(ui, Icon::Note, t(Key::NoEpisodes), "");
+            return;
+        }
+        ui.spacing_mut().item_spacing.y = 0.0;
+        for episode in page.episodes.iter().take(100) {
+            let song = self.podcast_songs.iter().find(|song| song.title == episode.title).cloned();
+            let (rect, response) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 64.0), egui::Sense::click());
+            let current = song.as_ref().is_some_and(|song| self.now_playing.as_ref().is_some_and(|now| now.id == song.id));
+            if response.hovered() || response.is_pointer_button_down_on() {
+                ui.painter().rect_filled(rect, RADIUS_S, hover_fill());
+            }
+            let action = egui::Rect::from_center_size(rect.right_center() - egui::vec2(28.0, 0.0), egui::vec2(44.0, 44.0));
+            let width = action.left() - rect.left() - SPACE_M * 2.0;
+            let color = if current { ACCENT } else if song.is_some() { TEXT } else { TEXT_WEAK };
+            let title_line = text_line(ui, &episode.title, width, font(TEXT_BODY), color, egui::Align::Min);
+            let mut meta = Vec::new();
+            if episode.date > 0 {
+                meta.push(day_of(episode.date));
+            }
+            if episode.duration > 0 {
+                meta.push(format!("{} min", (episode.duration + 30) / 60));
+            }
+            let meta_line = text_line(ui, &meta.join(" · "), width, font(TEXT_SMALL), text_faint(), egui::Align::Min);
+            let top = rect.center().y - (title_line.size().y + 2.0 + meta_line.size().y) / 2.0;
+            let title_height = title_line.size().y;
+            ui.painter().galley(egui::pos2(rect.left() + SPACE_M, top), title_line, color);
+            ui.painter().galley(egui::pos2(rect.left() + SPACE_M, top + title_height + 2.0), meta_line, text_faint());
+            match (&song, episode.state.as_str()) {
+                (Some(_), _) => paint_icon(ui.painter(), if current && self.playback.playing { Icon::Pause } else { Icon::Play }, action.center(), ICON, ACCENT),
+                (None, "queued" | "loading" | "done") => {
+                    egui::Spinner::new().size(18.0).color(ACCENT).paint_at(ui, egui::Rect::from_center_size(action.center(), egui::vec2(18.0, 18.0)));
+                }
+                _ => paint_icon(ui.painter(), Icon::Download, action.center(), ICON, TEXT),
+            }
+            if response.clicked() {
+                match song {
+                    Some(_) if current => self.toggle_play(ctx),
+                    Some(song) => self.play_from(ctx, std::slice::from_ref(&song), 0),
+                    None if matches!(episode.state.as_str(), "" | "failed") => {
+                        let (feed, guid) = (feed.clone(), episode.guid.clone());
+                        self.spawn(ctx, move |client| {
+                            let _ = client.podcast_episode(&feed, &guid);
+                            Msg::PodcastPage(feed.clone(), client.podcast(&feed))
+                        });
+                    }
+                    None => {}
+                }
+            }
+        }
+    }
+
+    fn podcast_has(&self, title: &str) -> bool {
+        self.podcast_songs.iter().any(|song| song.title == title)
     }
 
     fn album_view(&mut self, ctx: &egui::Context, ui: &mut egui::Ui) {
@@ -5863,10 +6111,15 @@ impl App {
         // A phone's width has room for title and length only.
         let columns = if ui.available_width() < NARROW { Columns { artist: false, album: false } } else { columns };
         let cells = cells(ui.available_width(), columns);
-        song_header(ui, &cells);
+        // A phone's list needs no column captions: title and length speak for themselves.
+        if cells.more.is_none() {
+            song_header(ui, &cells);
+        }
         ui.spacing_mut().item_spacing.y = 0.0;
         for (index, song) in songs.iter().enumerate() {
-            match self.song_row(ui, song, &cells, false) {
+            // An album counts its own tracks; any other list counts its rows.
+            let number = if matches!(self.view, View::Album { .. }) { song.track } else { index as u64 + 1 };
+            match self.song_row(ui, song, &cells, false, number) {
                 RowAction::Heart => self.toggle_heart(ctx, &song.id),
                 RowAction::PlayNext => self.play_next(ctx, song),
                 RowAction::Enqueue => self.enqueue(ctx, song),
@@ -5887,7 +6140,8 @@ impl App {
 
     /// One track: a click plays it, a click on its heart hearts it, a right
     /// click offers the queue (`queued`: the row is in the queue view itself).
-    fn song_row(&self, ui: &mut egui::Ui, song: &Song, cells: &Cells, queued: bool) -> RowAction {
+    /// `number` shows in the first column (0: none).
+    fn song_row(&self, ui: &mut egui::Ui, song: &Song, cells: &Cells, queued: bool, number: u64) -> RowAction {
         let touch = cells.more.is_some();
         let (rect, response) = ui.allocate_exact_size(
             egui::vec2(ui.available_width(), if touch { ROW_HEIGHT_TOUCH } else { ROW_HEIGHT }),
@@ -5917,8 +6171,8 @@ impl App {
 
         // The number gives way to a play control under the pointer, and to
         // bars while the track is playing.
-        let number = cell((0.0, INDEX_WIDTH - SPACE_M));
-        let control = number.right_center() - egui::vec2(ICON / 2.0 - 2.0, 0.0);
+        let number_cell = cell((0.0, INDEX_WIDTH - SPACE_M));
+        let control = number_cell.right_center() - egui::vec2(ICON / 2.0 - 2.0, 0.0);
         if hovered && (playing || !current) {
             let (icon, color) = if playing { (Icon::Pause, ACCENT) } else { (Icon::Play, TEXT) };
             paint_icon(p, icon, control, ICON, color);
@@ -5927,8 +6181,8 @@ impl App {
         } else if current {
             // Paused: the same bars, standing still.
             paint_dancing(p, control, ICON, ACCENT, None);
-        } else if song.track > 0 {
-            text(&song.track.to_string(), number, font(TEXT_SMALL), text_faint(), egui::Align::Max);
+        } else if number > 0 {
+            text(&number.to_string(), number_cell, font(TEXT_SMALL), text_faint(), egui::Align::Max);
         }
         text(&song.title, cell(cells.title), font(TEXT_BODY), if current { ACCENT } else { TEXT }, egui::Align::Min);
         for (column, value) in [(cells.artist, &song.artist), (cells.album, &song.album)] {
@@ -6338,6 +6592,22 @@ impl eframe::App for App {
             ctx.request_repaint_after(std::time::Duration::from_millis(40));
         }
     }
+}
+
+/// A day as "29.11.2026" from seconds since 1970 (UTC).
+fn day_of(seconds: i64) -> String {
+    let days = seconds.div_euclid(86_400);
+    // Civil-from-days (Howard Hinnant's algorithm).
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = yoe + era * 400 + i64::from(month <= 2);
+    format!("{day:02}.{month:02}.{year}")
 }
 
 /// Whether the app is in the background (iPhone: home screen, lock screen,

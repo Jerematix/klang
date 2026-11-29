@@ -257,6 +257,71 @@ pub struct Recent {
 }
 
 /// The key a wish is filed under: artist and title, or the artist alone.
+/// A podcast: its feed is its identity.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Podcast {
+    pub feed: String,
+    pub title: String,
+    pub author: String,
+    pub picture: String,
+}
+
+impl From<&Value> for Podcast {
+    fn from(value: &Value) -> Self {
+        Self {
+            feed: text(value.get("feed")),
+            title: text(value.get("title")),
+            author: text(value.get("author")),
+            picture: text(value.get("picture")),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct Episode {
+    pub guid: String,
+    pub title: String,
+    /// Seconds since 1970.
+    pub date: i64,
+    pub duration: u64,
+    /// "", "queued", "loading", "done" or "failed".
+    pub state: String,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct PodcastPage {
+    pub podcast: Podcast,
+    pub description: String,
+    pub subscribed: bool,
+    pub auto: bool,
+    pub episodes: Vec<Episode>,
+}
+
+impl From<&Value> for PodcastPage {
+    fn from(value: &Value) -> Self {
+        let flag = |key: &str| value.get(key).and_then(Value::as_bool).unwrap_or(false);
+        Self {
+            podcast: Podcast::from(value),
+            description: text(value.get("description")),
+            subscribed: flag("subscribed"),
+            auto: flag("auto"),
+            episodes: value
+                .get("episodes")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .map(|episode| Episode {
+                    guid: text(episode.get("guid")),
+                    title: text(episode.get("title")),
+                    date: episode.get("date").and_then(Value::as_f64).unwrap_or(0.0) as i64,
+                    duration: episode.get("duration").and_then(Value::as_u64).unwrap_or(0),
+                    state: text(episode.get("state")),
+                })
+                .collect(),
+        }
+    }
+}
+
 /// The single names in an artist credit like "Schur • Andrew Schur" or
 /// "A feat. B & C"; the whole credit when there is nothing to split.
 pub fn credited(artist: &str) -> Vec<&str> {
@@ -1082,6 +1147,64 @@ impl Client {
         }
         let value: Value = response.json().map_err(|error| prefixed(Key::WishPrefix, error))?;
         Ok(Request::from(&value))
+    }
+
+    /// Podcasts by name, from Apple's public podcast directory.
+    pub fn podcast_search(&self, term: &str) -> Result<Vec<Podcast>, String> {
+        let url = format!("https://itunes.apple.com/search?media=podcast&limit=12&term={}", urlencode(term));
+        let value: Value = serde_json::from_slice(&self.external(&url)?).map_err(|error| error.to_string())?;
+        Ok(value
+            .get("results")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(|hit| {
+                let feed = text(hit.get("feedUrl"));
+                (!feed.is_empty()).then(|| Podcast {
+                    feed,
+                    title: text(hit.get("collectionName")),
+                    author: text(hit.get("artistName")),
+                    picture: text(hit.get("artworkUrl600")),
+                })
+            })
+            .collect())
+    }
+
+    fn podcast_url(&self, path: &str) -> String {
+        format!("{}/klang-requests/{path}", self.settings.base.trim_end_matches('/'))
+    }
+
+    /// A feed's episodes with what the server has of them.
+    pub fn podcast(&self, feed: &str) -> Result<PodcastPage, String> {
+        let url = format!("{}?feed={}", self.podcast_url("podcast"), urlencode(feed));
+        Ok(PodcastPage::from(&self.gate_json(self.get(&url))?))
+    }
+
+    /// Subscribe (`auto`: new episodes are fetched by themselves) or unsubscribe.
+    pub fn podcast_subscribe(&self, feed: &str, subscribed: bool, auto: bool) -> Result<PodcastPage, String> {
+        let body = serde_json::json!({ "feed": feed, "subscribed": subscribed, "auto": auto });
+        Ok(PodcastPage::from(&self.gate_json(self.post(&self.podcast_url("podcast")).json(&body))?))
+    }
+
+    /// Have the server fetch one episode into the library.
+    pub fn podcast_episode(&self, feed: &str, guid: &str) -> Result<(), String> {
+        let body = serde_json::json!({ "feed": feed, "guid": guid });
+        self.gate_json(self.post(&self.podcast_url("episode")).json(&body)).map(|_| ())
+    }
+
+    /// The podcasts subscribed to on the server.
+    pub fn podcasts(&self) -> Result<Vec<Podcast>, String> {
+        let value = self.gate_json(self.get(&self.podcast_url("podcasts")))?;
+        Ok(value.as_array().into_iter().flatten().map(Podcast::from).collect())
+    }
+
+    /// The downloaded episodes of a show: an album named after it.
+    pub fn podcast_songs(&self, show: &str) -> Result<Vec<Song>, String> {
+        let root = self.request(
+            "search3",
+            &[("query", show.to_string()), ("artistCount", "0".into()), ("albumCount", "0".into()), ("songCount", "500".into())],
+        )?;
+        Ok(songs_from(root.pointer("/searchResult3/song")).into_iter().filter(|song| song.album == show).collect())
     }
 
     /// The server's recent wishes and how far each got.

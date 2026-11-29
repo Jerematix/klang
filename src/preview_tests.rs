@@ -240,6 +240,7 @@ impl Shot {
             artist_albums: Vec::new(),
             artist_top: Vec::new(),
             artist_top_ready: true,
+            page_height: 800.0,
             album: None,
             songs: Vec::new(),
             playlists: Vec::new(),
@@ -256,6 +257,11 @@ impl Shot {
             catalogue_artist: None,
             catalogue_album: None,
             catalogue_library: HashMap::new(),
+            podcast_hits: Vec::new(),
+            podcast_page: None,
+            podcast_songs: Vec::new(),
+            podcasts: Vec::new(),
+            podcast_checked: 0.0,
             play_on_arrival: None,
             sheet: None,
             settings_open: false,
@@ -929,6 +935,62 @@ fn preview_phone() {
     shot.app.shuffle = true;
     shot.playing = Some(true);
     shot.shot("32-phone-now-playing", None);
+
+    shot.scene(PHONE);
+    shot.app.artists = artists();
+    shot.app.view = View::ArtistAlbums { id: "a-1".into(), name: "Tocotronic".into() };
+    let albums = all[..4].to_vec();
+    shot.covers(&ids(&album_ids(&albums)));
+    shot.app.artist_albums = albums;
+    shot.app.back = vec![View::Artists];
+    shot.photos(&artists()[..1], 1);
+    shot.app.artist_top = tracks().into_iter().take(5).collect();
+    shot.app.now_playing = Some(tracks()[2].clone());
+    shot.app.queue = tracks();
+    shot.playing = Some(true);
+    shot.shot("32c-phone-artist", None);
+
+    shot.scene(PHONE);
+    shot.app.extensions = Extensions { requests: true, echo: true };
+    let feed = "https://example.org/feed.xml".to_string();
+    shot.app.view = View::Podcast { feed: feed.clone(), title: "Lage der Nation".into() };
+    shot.app.back = vec![View::Search];
+    shot.pending(&["url:https://example.org/show.jpg"]);
+    let episode = |n: i64, title: &str, state: &str| api::Episode {
+        guid: format!("g{n}"),
+        title: title.into(),
+        date: 1_795_900_000 - n * 7 * 86_400,
+        duration: 5_400 + n as u64 * 300,
+        state: state.into(),
+    };
+    shot.app.podcast_page = Some(api::PodcastPage {
+        podcast: api::Podcast {
+            feed: feed.clone(),
+            title: "Lage der Nation".into(),
+            author: "Philip Banse & Ulf Buermeyer".into(),
+            picture: "https://example.org/show.jpg".into(),
+        },
+        description: "Der Politik-Podcast aus Berlin, jede Woche neu.".into(),
+        subscribed: true,
+        auto: true,
+        episodes: vec![
+            episode(0, "LdN504 Femizide, Rente, Bahn", "loading"),
+            episode(1, "LdN503 Haushalt und Schuldenbremse", "done"),
+            episode(2, "LdN502 Wehrpflicht", ""),
+            episode(3, "LdN501 Klimageld", ""),
+        ],
+    });
+    let mut done = tracks()[0].clone();
+    done.title = "LdN503 Haushalt und Schuldenbremse".into();
+    shot.app.podcast_songs = vec![done];
+    shot.app.podcast_checked = 1e9;
+    shot.shot("32d-phone-podcast", None);
+    shot.scene(PHONE);
+    shot.covers(&ids(&album_ids(&all)));
+    shot.app.view = View::NowPlaying;
+    shot.app.now_playing = Some(tracks()[2].clone());
+    shot.app.queue = tracks();
+    shot.playing = Some(true);
     shot.app.extensions = Extensions::default();
     shot.shot("32b-phone-now-playing-plain", None);
     shot.app.extensions = Extensions { requests: true, echo: true };
