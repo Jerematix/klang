@@ -257,6 +257,16 @@ pub struct Recent {
 }
 
 /// The key a wish is filed under: artist and title, or the artist alone.
+/// The single names in an artist credit like "Schur • Andrew Schur" or
+/// "A feat. B & C"; the whole credit when there is nothing to split.
+pub fn credited(artist: &str) -> Vec<&str> {
+    let mut names = vec![artist];
+    for separator in [" • ", " · ", ", ", " & ", " feat. ", " feat ", " ft. ", " x ", " / ", "; "] {
+        names = names.into_iter().flat_map(|name| name.split(separator)).collect();
+    }
+    names.into_iter().map(str::trim).filter(|name| !name.is_empty()).collect()
+}
+
 pub fn wish_key(artist: &str, title: &str) -> String {
     format!("{}|{}", loose(artist), loose(&bare_title(title)))
 }
@@ -539,16 +549,45 @@ impl Client {
     /// the server's own top list (Last.fm) if it has one, else Deezer's top
     /// tracks matched against the library, topped up with what was played most.
     pub fn top_songs(&self, artist: &str, count: usize) -> Result<Vec<Song>, String> {
-        if let Ok(root) = self.request("getTopSongs", &[("artist", artist.to_string()), ("count", count.to_string())]) {
-            let songs = songs_from(root.pointer("/topSongs/song"));
-            if !songs.is_empty() {
-                return Ok(songs);
+        // The three lookups run side by side: the page waits for the slowest
+        // instead of all of them in a row.
+        let (server_top, mine, chart) = std::thread::scope(|scope| {
+            let mine = scope.spawn(|| self.songs_of(artist));
+            let chart = scope.spawn(|| self.deezer_top(artist));
+            let server_top = self
+                .request("getTopSongs", &[("artist", artist.to_string()), ("count", count.to_string())])
+                .map(|root| songs_from(root.pointer("/topSongs/song")))
+                .unwrap_or_default();
+            (server_top, mine.join(), chart.join())
+        });
+        if !server_top.is_empty() {
+            return Ok(server_top);
+        }
+        let mine = mine.map_err(|_| "top songs".to_string())??;
+        let mut top: Vec<Song> = Vec::new();
+        for title in chart.unwrap_or_default() {
+            let title = loose(&bare_title(&title));
+            if let Some(song) = mine
+                .iter()
+                .find(|song| loose(&bare_title(&song.title)) == title && !top.iter().any(|t| t.id == song.id))
+            {
+                top.push(song.clone());
+            }
+            if top.len() >= count {
+                break;
             }
         }
-        let mine = self.songs_of(artist)?;
-        let mut top: Vec<Song> = Vec::new();
+        // Then what was listened to most here.
+        let mut played: Vec<&Song> = mine.iter().filter(|song| !top.iter().any(|t| t.id == song.id)).collect();
+        played.sort_by(|a, b| b.play_count.cmp(&a.play_count));
+        top.extend(played.into_iter().take(count.saturating_sub(top.len())).cloned());
+        Ok(top)
+    }
+
+    /// Deezer's top track titles of `artist`, best first; empty when unknown.
+    fn deezer_top(&self, artist: &str) -> Vec<String> {
         let url = format!("https://api.deezer.com/search/artist?limit=5&q={}", urlencode(artist));
-        let deezer_id = self
+        let Some(id) = self
             .external(&url)
             .ok()
             .and_then(|body| serde_json::from_slice::<Value>(&body).ok())
@@ -559,28 +598,19 @@ impl Client {
                     .find(|hit| loose(&text(hit.get("name"))) == loose(artist))
                     .map(|hit| number(hit.get("id")))
             })
-            .filter(|id| *id > 0);
-        if let Some(id) = deezer_id {
-            let url = format!("https://api.deezer.com/artist/{id}/top?limit=50");
-            if let Ok(chart) = self.external(&url).and_then(|b| serde_json::from_slice::<Value>(&b).map_err(|e| e.to_string())) {
-                for hit in chart.get("data").and_then(|d| d.as_array()).into_iter().flatten() {
-                    let title = loose(&bare_title(&text(hit.get("title"))));
-                    if let Some(song) = mine.iter().find(|song| {
-                        loose(&bare_title(&song.title)) == title && !top.iter().any(|t| t.id == song.id)
-                    }) {
-                        top.push(song.clone());
-                    }
-                    if top.len() >= count {
-                        break;
-                    }
-                }
-            }
-        }
-        // Then what was listened to most here.
-        let mut played: Vec<&Song> = mine.iter().filter(|song| !top.iter().any(|t| t.id == song.id)).collect();
-        played.sort_by(|a, b| b.play_count.cmp(&a.play_count));
-        top.extend(played.into_iter().take(count.saturating_sub(top.len())).cloned());
-        Ok(top)
+            .filter(|id| *id > 0)
+        else {
+            return Vec::new();
+        };
+        let url = format!("https://api.deezer.com/artist/{id}/top?limit=50");
+        self.external(&url)
+            .ok()
+            .and_then(|body| serde_json::from_slice::<Value>(&body).ok())
+            .and_then(|chart| chart.get("data").and_then(|d| d.as_array()).cloned())
+            .into_iter()
+            .flatten()
+            .map(|hit| text(hit.get("title")))
+            .collect()
     }
 
     pub fn search(&self, query: &str) -> Result<SearchHit, String> {

@@ -1883,6 +1883,9 @@ struct App {
     artist_albums: Vec<Album>,
     /// t(Key::Popular) on the artist page.
     artist_top: Vec<Song>,
+    /// The top songs above are known (from the disk cache or the server), so
+    /// the page shows them and not placeholder rows.
+    artist_top_ready: bool,
     album: Option<Album>,
     songs: Vec<Song>,
     playlists: Vec<Playlist>,
@@ -1994,6 +1997,60 @@ fn picture_cache_path(server: &str, key: &str) -> PathBuf {
     base.join("klang").join("pictures").join(&name[..2]).join(name)
 }
 
+/// An artist's top songs as last seen, per server: the artist page shows them
+/// at once instead of waiting for the server (Last.fm or Deezer behind it).
+fn top_songs_path(server: &str, artist: &str) -> PathBuf {
+    picture_cache_path(server, &format!("top:{}", artist.to_lowercase()))
+}
+
+/// None when never seen; an empty list is a known "has none".
+fn read_top_songs(server: &str, artist: &str) -> Option<Vec<Song>> {
+    std::fs::read(top_songs_path(server, artist)).ok().and_then(|bytes| serde_json::from_slice(&bytes).ok())
+}
+
+fn write_top_songs(server: &str, artist: &str, songs: &[Song]) {
+    let path = top_songs_path(server, artist);
+    if let (Some(dir), Ok(bytes)) = (path.parent(), serde_json::to_vec(songs)) {
+        let _ = std::fs::create_dir_all(dir).and_then(|_| std::fs::write(&path, bytes));
+    }
+}
+
+/// Grey rows the size of track rows, gently pulsing, while a list loads.
+fn skeleton_songs(ui: &mut egui::Ui, count: usize, columns: Columns) {
+    let columns = if ui.available_width() < NARROW { Columns { artist: false, album: false } } else { columns };
+    let cells = cells(ui.available_width(), columns);
+    song_header(ui, &cells);
+    ui.spacing_mut().item_spacing.y = 0.0;
+    let touch = cells.more.is_some();
+    let time = ui.input(|input| input.time);
+    let pulse = 0.55 + 0.45 * ((time * 2.4).sin() as f32 * 0.5 + 0.5);
+    let fill = SURFACE.gamma_multiply(pulse);
+    for index in 0..count {
+        let height = if touch { ROW_HEIGHT_TOUCH } else { ROW_HEIGHT };
+        let (rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), height), egui::Sense::hover());
+        let p = ui.painter();
+        let bar = |x: f32, width: f32, y: f32, h: f32| {
+            egui::Rect::from_min_size(egui::pos2(rect.left() + x, rect.center().y + y - h / 2.0), egui::vec2(width.max(0.0), h))
+        };
+        let round = egui::CornerRadius::same(4);
+        // Titles of different lengths read as a list, not a wall.
+        let share = [0.62, 0.44, 0.71, 0.5, 0.58][index % 5];
+        let (x, width) = cells.title;
+        if touch {
+            p.rect_filled(bar(x, width * share, -8.0, 11.0), round, fill);
+            p.rect_filled(bar(x, width * share * 0.6, 9.0, 9.0), round, fill.gamma_multiply(0.7));
+        } else {
+            p.rect_filled(bar(x, width * share, 0.0, 11.0), round, fill);
+        }
+        if let Some((x, width)) = cells.album {
+            p.rect_filled(bar(x, width * 0.55, 0.0, 9.0), round, fill.gamma_multiply(0.7));
+        }
+        let (x, width) = cells.duration;
+        p.rect_filled(bar(x + width - 30.0, 30.0, 0.0, 9.0), round, fill.gamma_multiply(0.7));
+    }
+    ui.ctx().request_repaint_after(std::time::Duration::from_millis(50));
+}
+
 fn settings_path() -> PathBuf {
     let base = DATA_DIR
         .get()
@@ -2046,6 +2103,7 @@ impl App {
             albums: Vec::new(),
             artist_albums: Vec::new(),
             artist_top: Vec::new(),
+            artist_top_ready: false,
             album: None,
             songs: Vec::new(),
             playlists: Vec::new(),
@@ -2355,7 +2413,10 @@ impl App {
 
     fn load_artist(&mut self, ctx: &egui::Context, id: &str, name: &str) {
         self.artist_albums.clear();
-        self.artist_top.clear();
+        // Last time's top songs show at once; the server's answer replaces them.
+        let cached = read_top_songs(&self.settings.base, name);
+        self.artist_top_ready = cached.is_some();
+        self.artist_top = cached.unwrap_or_default();
         self.ready.artist_albums = false;
         let id = id.to_owned();
         self.spawn(ctx, move |client| match client.artist_albums(&id) {
@@ -2983,9 +3044,41 @@ impl App {
         self.player.setup(source, notify);
         #[cfg(target_os = "ios")]
         {
+            use std::sync::atomic::{AtomicBool, Ordering};
+            // The output stopped for a call or Siri and was not reopened yet:
+            // a play from the lock screen or the widget reopens it first.
+            static INTERRUPTED: AtomicBool = AtomicBool::new(false);
+            let session = self.player.handle();
+            now_playing::observe_session(move |event| {
+                use player::Command;
+                match event {
+                    now_playing::Session::Began => {
+                        INTERRUPTED.store(true, Ordering::SeqCst);
+                        session.send(Command::SetPaused(true));
+                    }
+                    now_playing::Session::Ended { resume } => {
+                        INTERRUPTED.store(false, Ordering::SeqCst);
+                        play_through_silent_mode();
+                        session.send(Command::Reopen);
+                        if resume {
+                            session.send(Command::SetPaused(false));
+                        }
+                    }
+                    now_playing::Session::Reset => {
+                        INTERRUPTED.store(false, Ordering::SeqCst);
+                        play_through_silent_mode();
+                        session.send(Command::Reopen);
+                    }
+                }
+            });
             let handle = self.player.handle();
             now_playing::install(move |remote| {
                 use player::Command;
+                let wants_sound = matches!(remote, now_playing::Remote::Play | now_playing::Remote::Toggle);
+                if wants_sound && INTERRUPTED.swap(false, Ordering::SeqCst) {
+                    play_through_silent_mode();
+                    handle.send(Command::Reopen);
+                }
                 handle.send(match remote {
                     now_playing::Remote::Play => Command::SetPaused(false),
                     now_playing::Remote::Pause => Command::SetPaused(true),
@@ -3240,7 +3333,12 @@ impl App {
                     self.status = Some(error);
                 }
                 Msg::LibraryOf(songs) => {
+                    // "Schur • Andrew Schur" is in the library for "Schur" too:
+                    // each credited name counts, not only the whole string.
                     for song in songs {
+                        for artist in api::credited(&song.artist) {
+                            self.catalogue_library.insert(wish_key(artist, &song.title), song.clone());
+                        }
                         self.catalogue_library.insert(wish_key(&song.artist, &song.title), song);
                     }
                 }
@@ -3350,7 +3448,9 @@ impl App {
                     // Only for the artist still on screen.
                     if matches!(&self.view, View::ArtistAlbums { name: shown, .. } if *shown == name) {
                         self.learn_hearts(&songs);
+                        write_top_songs(&self.settings.base, &name, &songs);
                         self.artist_top = songs;
+                        self.artist_top_ready = true;
                     }
                 }
                 Msg::ArtistAlbums(mut albums) => {
@@ -4988,8 +5088,15 @@ impl App {
         }
         ui.add_space(SPACE_XL);
         // Their best-known songs first, as a short list to play from.
+        // Until they are known, placeholder rows keep their place, so the
+        // albums do not jump down when they arrive.
         let top = self.artist_top.clone();
-        if !top.is_empty() {
+        if !self.artist_top_ready {
+            section_heading(ui, t(Key::Popular));
+            skeleton_songs(ui, TOP_SONGS, Columns { artist: false, album: true });
+            ui.add_space(SPACE_XL);
+            section_heading(ui, t(Key::Albums));
+        } else if !top.is_empty() {
             section_heading(ui, t(Key::Popular));
             self.song_list(ctx, ui, &top, Columns { artist: false, album: true });
             ui.add_space(SPACE_XL);

@@ -29,6 +29,9 @@ pub enum Command {
     Upcoming(Vec<Item>),
     Next,
     Previous,
+    /// The audio output went away (a call, Siri, iOS resetting its media
+    /// services): open a new one and go on where the song was.
+    Reopen,
     /// Where songs come from and who hears about changes (set after login).
     Setup(Source, Notify),
 }
@@ -69,6 +72,9 @@ pub fn ready(download: &Download, duration: u64) -> bool {
 pub struct Download {
     state: Mutex<Arrived>,
     more: Condvar,
+    /// How far the decoder has read: the player pauses before it would have
+    /// to wait for the network (on the system's audio thread, which must not).
+    reading: std::sync::atomic::AtomicU64,
 }
 
 #[derive(Default)]
@@ -103,6 +109,13 @@ impl Download {
         self.more.notify_all();
     }
 
+    /// Bytes arrived beyond what the decoder has read, and whether all are in.
+    fn buffered(&self) -> (u64, bool) {
+        let state = self.state.lock().unwrap();
+        let reading = self.reading.load(std::sync::atomic::Ordering::Relaxed);
+        ((state.bytes.len() as u64).saturating_sub(reading), state.done)
+    }
+
     /// (bytes so far, full length if known, finished, error).
     pub fn progress(&self) -> (u64, Option<u64>, bool, Option<String>) {
         let state = self.state.lock().unwrap();
@@ -135,6 +148,7 @@ impl Read for Track {
         let count = buffer.len().min(state.bytes.len() - start);
         buffer[..count].copy_from_slice(&state.bytes[start..start + count]);
         self.position += count as u64;
+        self.download.reading.store(self.position, std::sync::atomic::Ordering::Relaxed);
         Ok(count)
     }
 }
@@ -157,6 +171,7 @@ impl Seek for Track {
             return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "seek before start"));
         }
         self.position = target as u64;
+        self.download.reading.store(self.position, std::sync::atomic::Ordering::Relaxed);
         Ok(self.position)
     }
 }
@@ -246,10 +261,15 @@ impl Player {
 
 fn run(rx: Receiver<Command>, shared: Arc<Mutex<PlayerState>>, shared_current: Arc<Mutex<Option<String>>>) {
     let stream = rodio::OutputStreamBuilder::open_default_stream();
-    let Ok(stream) = stream else {
+    let Ok(mut stream) = stream else {
         eprintln!("audio output unavailable");
         return;
     };
+    // The download of the song in the sink: to reopen the output at the same
+    // place, and to pause before the decoder would wait for the network.
+    let mut playing: Option<Arc<Download>> = None;
+    // Paused by us because too little had arrived (not by the listener).
+    let mut starved = false;
     let mut sink = rodio::Sink::connect_new(stream.mixer());
     let mut volume = 1.0;
     let mut source: Option<Source> = None;
@@ -283,6 +303,8 @@ fn run(rx: Receiver<Command>, shared: Arc<Mutex<PlayerState>>, shared_current: A
                         history.remove(0);
                     }
                 }
+                playing = Some(track.download.clone());
+                starved = false;
                 start(&mut sink, &stream, volume, track, &shared);
                 *shared_current.lock().unwrap() = Some(item.id.clone());
                 tell(&notify, Some(&item), 0, true);
@@ -300,11 +322,14 @@ fn run(rx: Receiver<Command>, shared: Arc<Mutex<PlayerState>>, shared_current: A
                 state.elapsed = 0;
             }
             Some(Command::Toggle) => {
-                let paused = !sink.is_paused();
+                // Waiting for data counts as playing: a tap then pauses.
+                let paused = !(sink.is_paused() && !starved);
+                starved = false;
                 set_paused(&sink, paused, &shared);
                 tell(&notify, current.as_ref(), sink.get_pos().as_secs(), !paused);
             }
             Some(Command::SetPaused(paused)) => {
+                starved = false;
                 set_paused(&sink, paused, &shared);
                 tell(&notify, current.as_ref(), sink.get_pos().as_secs(), !paused);
             }
@@ -319,6 +344,30 @@ fn run(rx: Receiver<Command>, shared: Arc<Mutex<PlayerState>>, shared_current: A
                 }
             }
             Some(Command::Upcoming(items)) => upcoming = items.into(),
+            Some(Command::Reopen) => {
+                if let Ok(fresh) = rodio::OutputStreamBuilder::open_default_stream() {
+                    let (position, paused) = (sink.get_pos(), sink.is_paused() && !starved);
+                    stream = fresh;
+                    match playing.clone() {
+                        Some(download) if shared.lock().unwrap().active => {
+                            if start(&mut sink, &stream, volume, Track::new(download), &shared) {
+                                let _ = sink.try_seek(position);
+                                shared.lock().unwrap().elapsed = position.as_secs();
+                                set_paused(&sink, paused, &shared);
+                            }
+                        }
+                        _ => {
+                            sink.stop();
+                            sink = rodio::Sink::connect_new(stream.mixer());
+                            sink.set_volume(volume);
+                        }
+                    }
+                    starved = false;
+                    tell(&notify, current.as_ref(), position.as_secs(), !paused);
+                } else {
+                    eprintln!("audio output still unavailable");
+                }
+            }
             Some(Command::Setup(new_source, new_notify)) => {
                 source = Some(new_source);
                 notify = Some(new_notify);
@@ -352,11 +401,31 @@ fn run(rx: Receiver<Command>, shared: Arc<Mutex<PlayerState>>, shared_current: A
                 advance(&mut sink, &mut current, &mut pending, &mut ahead, &mut upcoming, None, &source, &notify, &shared, &shared_current);
             } else if ready(download, item.duration) {
                 let (item, download) = pending.take().unwrap();
-                start(&mut sink, &stream, volume, Track::new(download), &shared);
+                playing = Some(download.clone());
+                starved = false;
+                if !start(&mut sink, &stream, volume, Track::new(download), &shared) {
+                    // Not playable: on to the next instead of silence.
+                    advance(&mut sink, &mut current, &mut pending, &mut ahead, &mut upcoming, None, &source, &notify, &shared, &shared_current);
+                    continue;
+                }
                 shared.lock().unwrap().loading = false;
                 tell(&notify, Some(&item), 0, true);
             }
             continue;
+        }
+        // Pause before the decoder runs dry, resume once a few seconds are in.
+        if let Some(download) = &playing {
+            let (ahead_bytes, done) = download.buffered();
+            let active = shared.lock().unwrap().active;
+            if active && !done && !starved && !sink.is_paused() && ahead_bytes < LOW_WATER {
+                sink.pause();
+                starved = true;
+                shared.lock().unwrap().loading = true;
+            } else if starved && (done || ahead_bytes >= HIGH_WATER) {
+                sink.play();
+                starved = false;
+                shared.lock().unwrap().loading = false;
+            }
         }
         let mut state = shared.lock().unwrap();
         if state.active {
@@ -446,7 +515,13 @@ fn advance(
     *pending = Some((next, download));
 }
 
-fn start(sink: &mut rodio::Sink, stream: &rodio::OutputStream, volume: f32, track: Track, shared: &Arc<Mutex<PlayerState>>) {
+/// Below this many bytes ahead of the decoder the song pauses to wait
+/// (about 2 s at 320 kbit/s); it goes on once HIGH_WATER are in.
+const LOW_WATER: u64 = 80 * 1024;
+const HIGH_WATER: u64 = 320 * 1024;
+
+/// Whether the song could be decoded and plays now.
+fn start(sink: &mut rodio::Sink, stream: &rodio::OutputStream, volume: f32, track: Track, shared: &Arc<Mutex<PlayerState>>) -> bool {
     sink.stop();
     *sink = rodio::Sink::connect_new(stream.mixer());
     sink.set_volume(volume);
@@ -465,8 +540,12 @@ fn start(sink: &mut rodio::Sink, stream: &rodio::OutputStream, volume: f32, trac
             state.paused = false;
             state.loading = false;
             state.elapsed = 0;
+            true
         }
-        Err(error) => eprintln!("decode failed: {error}"),
+        Err(error) => {
+            eprintln!("decode failed: {error}");
+            false
+        }
     }
 }
 

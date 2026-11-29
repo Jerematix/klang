@@ -19,6 +19,66 @@ unsafe extern "C" {
     static MPNowPlayingInfoPropertyPlaybackRate: &'static AnyObject;
 }
 
+#[link(name = "AVFAudio", kind = "framework")]
+unsafe extern "C" {
+    static AVAudioSessionInterruptionNotification: &'static AnyObject;
+    static AVAudioSessionMediaServicesWereResetNotification: &'static AnyObject;
+    static AVAudioSessionInterruptionTypeKey: &'static AnyObject;
+    static AVAudioSessionInterruptionOptionKey: &'static AnyObject;
+}
+
+/// What happened to the audio session.
+pub enum Session {
+    /// A call, Siri, an alarm took the audio: the output stopped.
+    Began,
+    /// It is back; `resume` when iOS says playing on is expected.
+    Ended { resume: bool },
+    /// iOS restarted its media services: every output is gone.
+    Reset,
+}
+
+/// Hear about interruptions of the audio session, on whatever thread iOS
+/// posts them, also in the background. Once.
+pub fn observe_session(on: impl Fn(Session) + Send + Sync + 'static) {
+    static DONE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    if DONE.swap(true, std::sync::atomic::Ordering::SeqCst) {
+        return;
+    }
+    let on = std::sync::Arc::new(on);
+    unsafe {
+        let center: *mut AnyObject = msg_send![class!(NSNotificationCenter), defaultCenter];
+        if center.is_null() {
+            return;
+        }
+        let none: *mut AnyObject = std::ptr::null_mut();
+        let interrupted = {
+            let on = on.clone();
+            RcBlock::new(move |note: *mut AnyObject| {
+                if note.is_null() {
+                    return;
+                }
+                let info: *mut AnyObject = msg_send![note, userInfo];
+                if info.is_null() {
+                    return;
+                }
+                let value = |key: &AnyObject| -> usize {
+                    let number: *mut AnyObject = msg_send![info, objectForKey: key];
+                    if number.is_null() { 0 } else { msg_send![number, unsignedIntegerValue] }
+                };
+                // AVAudioSessionInterruptionTypeBegan = 1, Ended = 0;
+                // AVAudioSessionInterruptionOptionShouldResume = 1.
+                match value(AVAudioSessionInterruptionTypeKey) {
+                    1 => on(Session::Began),
+                    _ => on(Session::Ended { resume: value(AVAudioSessionInterruptionOptionKey) & 1 == 1 }),
+                }
+            })
+        };
+        let reset = RcBlock::new(move |_note: *mut AnyObject| on(Session::Reset));
+        let _: *mut AnyObject = msg_send![center, addObserverForName: AVAudioSessionInterruptionNotification, object: none, queue: none, usingBlock: &*interrupted];
+        let _: *mut AnyObject = msg_send![center, addObserverForName: AVAudioSessionMediaServicesWereResetNotification, object: none, queue: none, usingBlock: &*reset];
+    }
+}
+
 /// A button pressed outside the app.
 pub enum Remote {
     Play,

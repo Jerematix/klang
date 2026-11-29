@@ -239,6 +239,7 @@ impl Shot {
             albums: Vec::new(),
             artist_albums: Vec::new(),
             artist_top: Vec::new(),
+            artist_top_ready: true,
             album: None,
             songs: Vec::new(),
             playlists: Vec::new(),
@@ -703,6 +704,10 @@ fn preview_browse() {
     shot.app.queue = tracks();
     shot.playing = Some(true);
     shot.shot("10-artist-albums", None);
+
+    shot.app.artist_top_ready = false;
+    shot.shot("10b-artist-top-loading", None);
+    shot.app.artist_top_ready = true;
 
     shot.scene(MIN);
     shot.app.view = View::ArtistAlbums { id: "a-13".into(), name: "Édith Piaf".into() };
