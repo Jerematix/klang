@@ -2777,7 +2777,7 @@ impl App {
     }
 
     /// Load the words of the playing song once, from disk when they were
-    /// fetched before (also "there are none", for a week).
+    /// fetched before (also "there are none", for a day: the server adds words every hour).
     fn ensure_lyrics(&mut self, ctx: &egui::Context) {
         let Some(song) = self.now_playing.clone() else { return };
         if self.lyrics.as_ref().is_some_and(|(id, _)| *id == song.id) {
@@ -2788,7 +2788,7 @@ impl App {
         let cached = picture_cache_path(&self.settings.base, &format!("lyrics:{}", song.id));
         self.spawn(ctx, move |client| {
             if let Ok(meta) = std::fs::metadata(&cached) {
-                let fresh = meta.modified().ok().and_then(|at| at.elapsed().ok()).is_some_and(|age| age.as_secs() < 7 * 24 * 3600);
+                let fresh = meta.modified().ok().and_then(|at| at.elapsed().ok()).is_some_and(|age| age.as_secs() < 24 * 3600);
                 if let Some(words) = std::fs::read(&cached).ok().and_then(|raw| serde_json::from_slice::<Lyrics>(&raw).ok()) {
                     if !words.is_empty() || fresh {
                         return Msg::Lyrics(song.id.clone(), words);
@@ -6563,6 +6563,9 @@ impl eframe::App for App {
         // The player moves through the queue itself (also in the background);
         // it only needs to know what comes next.
         self.sync_player();
+        // The words come with the song, so the lyrics view opens on them (and
+        // they are on disk for later).
+        self.ensure_lyrics(ctx);
         // In the background nobody sees the screen, and iOS ends an app that
         // keeps the CPU busy there (80 % over a minute): the music goes on in
         // the player thread, here only the bookkeeping above, every 2 s.
