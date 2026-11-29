@@ -6309,6 +6309,13 @@ impl eframe::App for App {
         // The player moves through the queue itself (also in the background);
         // it only needs to know what comes next.
         self.sync_player();
+        // In the background nobody sees the screen, and iOS ends an app that
+        // keeps the CPU busy there (80 % over a minute): the music goes on in
+        // the player thread, here only the bookkeeping above, every 2 s.
+        if in_background() {
+            ctx.request_repaint_after(std::time::Duration::from_secs(2));
+            return;
+        }
         self.draw(ctx);
         self.tv_end_frame(ctx);
         // A TV types with its own keyboard (see `tv`): the system's stays away.
@@ -6331,6 +6338,24 @@ impl eframe::App for App {
             ctx.request_repaint_after(std::time::Duration::from_millis(40));
         }
     }
+}
+
+/// Whether the app is in the background (iPhone: home screen, lock screen,
+/// another app in front). Elsewhere a hidden window simply is not drawn.
+#[cfg(target_os = "ios")]
+fn in_background() -> bool {
+    use objc2::runtime::AnyObject;
+    use objc2::{class, msg_send};
+    unsafe {
+        let app: *mut AnyObject = msg_send![class!(UIApplication), sharedApplication];
+        // UIApplicationStateBackground
+        !app.is_null() && { let state: isize = msg_send![app, applicationState]; state == 2 }
+    }
+}
+
+#[cfg(not(target_os = "ios"))]
+fn in_background() -> bool {
+    false
 }
 
 /// The app icon for the window and the Dock when klang runs outside its bundle.
