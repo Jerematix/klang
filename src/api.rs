@@ -333,7 +333,31 @@ pub fn credited(artist: &str) -> Vec<&str> {
 }
 
 pub fn wish_key(artist: &str, title: &str) -> String {
-    format!("{}|{}", loose(artist), loose(&bare_title(title)))
+    format!("{}|{}{}", loose(artist), loose(&bare_title(title)), version_marks(title))
+}
+
+/// What makes a recording another version, as "+live" or "+remix+acoustic":
+/// "Synchronize (Live From Vienna)" is not "Synchronize", although the bare
+/// titles agree. Empty for the plain song. The server's importer uses the
+/// same words (playlist-import/import.py, `marks`).
+fn version_marks(title: &str) -> String {
+    const WORDS: [&str; 22] = [
+        "live", "remix", "acoustic", "akustik", "demo", "instrumental", "unplugged", "reprise", "rework",
+        "bootleg", "slowed", "nightcore", "karaoke", "acapella", "orchestral", "symphonic", "cover", "vip",
+        "hardtekk", "tekk", "hardstyle", "mashup",
+    ];
+    let lower = title.to_lowercase().replace('_', " ");
+    let words: Vec<&str> = lower.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).collect();
+    let mut found: Vec<&str> = WORDS.iter().copied().filter(|word| words.contains(word)).collect();
+    if words.windows(2).any(|pair| pair == ["sped", "up"]) {
+        found.push("spedup");
+    }
+    if words.windows(2).any(|pair| pair == ["a", "cappella"]) || words.contains(&"acappella") {
+        found.push("acapella");
+    }
+    found.sort_unstable();
+    found.dedup();
+    found.iter().map(|word| format!("+{word}")).collect()
 }
 
 /// The optional services next to Navidrome, on the same address and behind
@@ -1601,5 +1625,19 @@ mod live_tests {
         for album in bare.iter().filter(|a| !found.iter().any(|f| f.id == a.id)).take(12) {
             eprintln!("  none: {} - {}", album.artist, album.name);
         }
+    }
+}
+
+#[cfg(test)]
+mod version_tests {
+    use super::wish_key;
+
+    #[test]
+    fn live_is_not_the_studio_song() {
+        assert_ne!(wish_key("Milky Chance", "Synchronize (Live From Vienna)"), wish_key("Milky Chance", "Synchronize"));
+        assert_eq!(wish_key("Milky Chance", "Synchronize (Live From Vienna)"), wish_key("Milky Chance", "Synchronize (Live)"));
+        assert_eq!(wish_key("Milky Chance", "Stolen Dance (Remastered 2019)"), wish_key("Milky Chance", "Stolen Dance"));
+        assert_eq!(wish_key("Oasis", "Live Forever"), wish_key("Oasis", "Live Forever"));
+        assert_ne!(wish_key("A", "Song (Sped Up)"), wish_key("A", "Song"));
     }
 }
