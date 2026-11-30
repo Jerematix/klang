@@ -1368,6 +1368,8 @@ enum Msg {
     CatalogueArtistPage(u64, Result<CatalogueArtistPage, String>),
     /// The catalogue's page for a library artist, by the library's name.
     ArtistCatalogue(String, Option<CatalogueArtistPage>),
+    /// Catalogue albums' songs as (artist, title), by album id.
+    CatalogueTracklists(Vec<(u64, Vec<(String, String)>)>),
     CatalogueAlbumPage(u64, Result<CatalogueAlbumPage, String>),
     /// The library's songs by this artist, to mark what is already here.
     LibraryOf(Vec<Song>),
@@ -1917,6 +1919,9 @@ struct App {
     catalogue_album: Option<CatalogueAlbumPage>,
     /// Library songs of the catalogue page's artist, by wish key.
     catalogue_library: HashMap<String, Song>,
+    /// Songs of catalogue albums as (artist, title), by album id, to tell an
+    /// album the server has song by song (in playlists) from a missing one.
+    catalogue_tracklists: HashMap<u64, Vec<(String, String)>>,
     podcast_hits: Vec<api::Podcast>,
     podcast_page: Option<api::PodcastPage>,
     podcast_songs: Vec<Song>,
@@ -2140,6 +2145,7 @@ impl App {
             catalogue_artist: None,
             catalogue_album: None,
             catalogue_library: HashMap::new(),
+            catalogue_tracklists: HashMap::new(),
             podcast_hits: Vec::new(),
             podcast_page: None,
             podcast_songs: Vec::new(),
@@ -3382,9 +3388,29 @@ impl App {
                 }
                 Msg::ArtistCatalogue(name, page) => {
                     if matches!(&self.view, View::ArtistAlbums { name: open, .. } if *open == name) {
+                        let ids: Vec<u64> = page
+                            .iter()
+                            .flat_map(|page| page.albums.iter().map(|album| album.id))
+                            .filter(|id| !self.catalogue_tracklists.contains_key(id))
+                            .collect();
+                        if !ids.is_empty() {
+                            self.spawn(ctx, move |client| {
+                                let lists = ids
+                                    .into_iter()
+                                    .filter_map(|id| {
+                                        // Gently: the catalogue allows about ten requests a second.
+                                        std::thread::sleep(std::time::Duration::from_millis(120));
+                                        let page = client.catalogue_album(id).ok()?;
+                                        Some((id, page.tracks.into_iter().map(|t| (t.artist, t.title)).collect()))
+                                    })
+                                    .collect();
+                                Msg::CatalogueTracklists(lists)
+                            });
+                        }
                         self.catalogue_artist = page;
                     }
                 }
+                Msg::CatalogueTracklists(lists) => self.catalogue_tracklists.extend(lists),
                 Msg::CatalogueAlbumPage(id, Ok(page)) => {
                     if matches!(&self.view, View::CatalogueAlbum { id: open, .. } if *open == id) {
                         let artist = page.album.artist.clone();
@@ -5217,6 +5243,13 @@ impl App {
         self.artist_catalogue_more(ctx, ui, name, &albums);
     }
 
+    /// Every song of the catalogue album is in the library already.
+    fn album_on_server(&self, id: u64) -> bool {
+        self.catalogue_tracklists.get(&id).is_some_and(|songs| {
+            !songs.is_empty() && songs.iter().all(|(artist, title)| self.catalogue_library.contains_key(&wish_key(artist, title)))
+        })
+    }
+
     /// Below a library artist: their songs and releases the server does not
     /// have yet, from the catalogue, so the page feels complete.
     fn artist_catalogue_more(&mut self, ctx: &egui::Context, ui: &mut egui::Ui, name: &str, albums: &[Album]) {
@@ -5232,11 +5265,28 @@ impl App {
             .filter(|track| !self.catalogue_library.contains_key(&wish_key(&track.artist, &track.title)))
             .cloned()
             .collect();
-        let missing: Vec<&api::CatalogueAlbum> = page
+        let (here, missing): (Vec<&api::CatalogueAlbum>, Vec<&api::CatalogueAlbum>) = page
             .albums
             .iter()
             .filter(|album| !albums.iter().any(|have| same_release(&have.name, &album.title)))
-            .collect();
+            .partition(|album| self.album_on_server(album.id));
+        // Albums the server has song by song (in playlists, not as an album
+        // of their own) sit with the others, not under "not on your server".
+        if !here.is_empty() {
+            ui.add_space(SPACE_XL);
+            let card = tile_width(ui.available_width(), SPACE_L, 150.0, 220.0);
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = egui::vec2(SPACE_L, SPACE_XL);
+                for album in here {
+                    let cover = format!("{URL_PICTURE}{}", album.cover);
+                    self.ensure_cover(ctx, &cover);
+                    let id = format!("dz-album-{}", album.id);
+                    if self.tile(ui, &id, &cover, &album.title, &album.year, card, false, false) != TileAction::None {
+                        self.navigate(ctx, View::CatalogueAlbum { id: album.id, title: album.title.clone() });
+                    }
+                }
+            });
+        }
         if top.is_empty() && missing.is_empty() {
             return;
         }

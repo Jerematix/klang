@@ -1691,3 +1691,38 @@ mod version_tests {
         assert_ne!(wish_key("A", "Song (Sped Up)"), wish_key("A", "Song"));
     }
 }
+
+#[cfg(test)]
+mod live_album_tests {
+    use super::*;
+
+    /// Which Milky Chance catalogue albums the server has song by song.
+    #[test]
+    #[ignore]
+    fn catalogue_albums_on_server() {
+        let env = |name: &str| std::env::var(name).unwrap_or_default();
+        let (name, value) = env("KLANG_HEADER").split_once(':').map(|(n, v)| (n.trim().to_owned(), v.trim().to_owned())).unwrap_or_default();
+        let client = Client::new(Settings {
+            base: env("KLANG_BASE"),
+            user: env("KLANG_USER"),
+            password: env("KLANG_PASSWORD"),
+            headers: vec![Header { name, value }],
+            ..Default::default()
+        })
+        .unwrap();
+        let mut library = std::collections::HashSet::new();
+        for song in client.library_songs_of("Milky Chance").unwrap() {
+            for artist in credited(&song.artist) {
+                library.insert(wish_key(artist, &song.title));
+            }
+            library.insert(wish_key(&song.artist, &song.title));
+        }
+        let page = client.catalogue_artist_by_name("Milky Chance").unwrap().unwrap();
+        for album in page.albums {
+            let tracks = client.catalogue_album(album.id).unwrap().tracks;
+            let here = tracks.iter().filter(|t| library.contains(&wish_key(&t.artist, &t.title))).count();
+            eprintln!("{here:>2}/{:<2} {}", tracks.len(), album.title);
+            std::thread::sleep(std::time::Duration::from_millis(120));
+        }
+    }
+}

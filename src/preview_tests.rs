@@ -257,6 +257,7 @@ impl Shot {
             catalogue_artist: None,
             catalogue_album: None,
             catalogue_library: HashMap::new(),
+            catalogue_tracklists: HashMap::new(),
             podcast_hits: Vec::new(),
             podcast_page: None,
             podcast_songs: Vec::new(),
