@@ -333,7 +333,36 @@ pub fn credited(artist: &str) -> Vec<&str> {
 }
 
 pub fn wish_key(artist: &str, title: &str) -> String {
+    let title = &unsanitized(title);
     format!("{}|{}{}", loose(artist), loose(&bare_title(title)), version_marks(title))
+}
+
+/// Downloaded files are named "Cocoon _Live From Vienna_" (no parentheses in
+/// file names), and a tag can carry that name: read " _…_" as " (…)" again,
+/// so the live take is not taken for the studio song. A lone "_" as in
+/// "Oh_ Darling" stays.
+fn unsanitized(title: &str) -> String {
+    if !title.contains(" _") {
+        return title.to_owned();
+    }
+    let mut out = String::with_capacity(title.len());
+    let mut open = false;
+    let mut previous = ' ';
+    for c in title.chars() {
+        match c {
+            '_' if !open && previous == ' ' => {
+                open = true;
+                out.push('(');
+            }
+            '_' if open => {
+                open = false;
+                out.push(')');
+            }
+            _ => out.push(c),
+        }
+        previous = c;
+    }
+    out
 }
 
 /// What makes a recording another version, as "+live" or "+remix": only
@@ -1656,6 +1685,9 @@ mod version_tests {
         assert_ne!(wish_key("Oasis", "Live Forever (Live at Knebworth)"), wish_key("Oasis", "Live Forever"));
         assert_eq!(wish_key("Milky Chance", "Tainted Love (FM4 Session)"), wish_key("Milky Chance", "Tainted Love (Live From Vienna)"));
         assert_eq!(wish_key("Milky Chance", "Alive"), wish_key("Milky Chance", "Alive"));
+        assert_eq!(wish_key("Milky Chance", "Cocoon _Live From Vienna_"), wish_key("Milky Chance", "Cocoon (Live From Vienna)"));
+        assert_ne!(wish_key("Milky Chance", "Cocoon _Live From Vienna_"), wish_key("Milky Chance", "Cocoon"));
+        assert_eq!(wish_key("The Beatles", "Oh_ Darling _2019 Mix_"), wish_key("The Beatles", "Oh_ Darling (2019 Mix)"));
         assert_ne!(wish_key("A", "Song (Sped Up)"), wish_key("A", "Song"));
     }
 }
