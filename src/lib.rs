@@ -779,6 +779,9 @@ const RECENT_SHOWN: usize = 8;
 
 /// Songs under t(Key::Popular) on an artist page.
 const TOP_SONGS: usize = 5;
+/// Songs a play from t(Key::Popular) queues: the shown ones, then the
+/// artist's other songs in the library.
+const TOP_QUEUE: usize = 200;
 
 /// How many song downloads stay in memory.
 const STREAM_CACHE: usize = 4;
@@ -2493,7 +2496,7 @@ impl App {
         // Top songs are a nice-to-have: a failure just leaves the section out.
         let name = name.to_owned();
         self.spawn(ctx, move |client| {
-            Msg::ArtistTop(name.clone(), client.top_songs(&name, TOP_SONGS).unwrap_or_default())
+            Msg::ArtistTop(name.clone(), client.top_songs(&name, TOP_QUEUE).unwrap_or_default())
         });
     }
 
@@ -5230,7 +5233,8 @@ impl App {
             section_heading(ui, t(Key::Albums));
         } else if !top.is_empty() {
             section_heading(ui, t(Key::Popular));
-            self.song_list(ctx, ui, &top, Columns { artist: false, album: true });
+            // Only the first few show; a play goes on with the rest.
+            self.song_list_first(ctx, ui, &top, TOP_SONGS, Columns { artist: false, album: true });
             ui.add_space(SPACE_XL);
             section_heading(ui, t(Key::Albums));
         }
@@ -6158,6 +6162,11 @@ impl App {
     }
 
     fn song_list(&mut self, ctx: &egui::Context, ui: &mut egui::Ui, songs: &[Song], columns: Columns) {
+        self.song_list_first(ctx, ui, songs, songs.len(), columns);
+    }
+
+    /// The first `shown` of `songs`; a click plays from there through all of them.
+    fn song_list_first(&mut self, ctx: &egui::Context, ui: &mut egui::Ui, songs: &[Song], shown: usize, columns: Columns) {
         // A phone's width has room for title and length only.
         let columns = if ui.available_width() < NARROW { Columns { artist: false, album: false } } else { columns };
         let cells = cells(ui.available_width(), columns);
@@ -6166,7 +6175,7 @@ impl App {
             song_header(ui, &cells);
         }
         ui.spacing_mut().item_spacing.y = 0.0;
-        for (index, song) in songs.iter().enumerate() {
+        for (index, song) in songs.iter().take(shown).enumerate() {
             // An album counts its own tracks; any other list counts its rows.
             let number = if matches!(self.view, View::Album { .. }) { song.track } else { index as u64 + 1 };
             match self.song_row(ui, song, &cells, false, number) {

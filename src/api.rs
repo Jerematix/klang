@@ -678,9 +678,10 @@ impl Client {
             .collect())
     }
 
-    /// The artist's best-known songs that are in this library, at most `count`:
+    /// The artist's songs in this library, best-known first, at most `count`:
     /// the server's own top list (Last.fm) if it has one, else Deezer's top
-    /// tracks matched against the library, topped up with what was played most.
+    /// tracks matched against the library, then the rest by how often they
+    /// were played, so playing from the top list goes on with their other songs.
     pub fn top_songs(&self, artist: &str, count: usize) -> Result<Vec<Song>, String> {
         // The three lookups run side by side: the page waits for the slowest
         // instead of all of them in a row.
@@ -693,12 +694,15 @@ impl Client {
                 .unwrap_or_default();
             (server_top, mine.join(), chart.join())
         });
-        if !server_top.is_empty() {
-            return Ok(server_top);
-        }
-        let mine = mine.map_err(|_| "top songs".to_string())??;
-        let mut top: Vec<Song> = Vec::new();
-        for title in chart.unwrap_or_default() {
+        let mine = match mine.map_err(|_| "top songs".to_string())? {
+            Ok(mine) => mine,
+            Err(_) if !server_top.is_empty() => Vec::new(),
+            Err(error) => return Err(error),
+        };
+        let mut top: Vec<Song> = server_top;
+        top.truncate(count);
+        let chart = if top.is_empty() { chart.unwrap_or_default() } else { Vec::new() };
+        for title in chart {
             let title = loose(&bare_title(&title));
             if let Some(song) = mine
                 .iter()
