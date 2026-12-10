@@ -24,7 +24,7 @@ python3 - "$APP" <<'PY'
 import sys
 from PIL import Image
 app = sys.argv[1]
-icon = Image.open("assets/icon/klang.png").convert("RGB")
+icon = Image.open("ios/klang/Assets.xcassets/AppIcon.appiconset/icon-1024.png").convert("RGB")
 for size, name in [(120, "AppIcon60x60@2x.png"), (180, "AppIcon60x60@3x.png")]:
     icon.resize((size, size), Image.LANCZOS).save(f"{app}/{name}")
 PY
