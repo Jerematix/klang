@@ -548,28 +548,50 @@ fn logo_width(p: &egui::Painter, tile: f32) -> f32 {
     tile * 1.4 + logo_word(p, tile).size().x
 }
 
+/// Whether the window is in front and not minimized: only then do the bars
+/// dance (a window behind others is not worth redrawing 20 times a second).
+/// Phones and TVs that tell nothing count as in front.
+fn window_active(ctx: &egui::Context) -> bool {
+    ctx.input(|i| i.viewport().focused != Some(false) && i.viewport().minimized != Some(true))
+}
+
+/// The time the dancing bars move with, or `None` for still bars: while
+/// paused, and while the window is in the background.
+fn dance_time(ctx: &egui::Context, playing: bool) -> Option<f64> {
+    (playing && window_active(ctx)).then(|| ctx.input(|i| i.time))
+}
+
 /// The klang logo: the mark on an accent tile, the wordmark beside it.
 /// The mark's five bars; with a `time` they bounce like a level meter, each
 /// at its own pace, without one they stand in the mark's shape.
 fn paint_dancing(p: &egui::Painter, center: egui::Pos2, size: f32, color: egui::Color32, time: Option<f64>) {
     let shape = [0.42, 1.0, 0.74, 0.5, 0.3];
-    let pace = [5.1, 7.3, 6.2, 8.9, 5.7];
+    // Slow enough to read as motion at the ~30 frames a second they are drawn with.
+    let pace = [2.6, 3.7, 3.1, 4.4, 2.9];
+    // Every edge on a whole device pixel: a bar whose top and bottom fall
+    // between pixels is smeared by antialiasing, a little differently each
+    // frame, so it shimmers and its middle seems to wander.
+    let ppp = p.ctx().pixels_per_point();
+    let snap = |v: f32| (v * ppp).round() / ppp;
+    let mid = snap(center.y);
+    let width = snap(0.12 * size).max(2.0 / ppp);
+    let radius = egui::CornerRadius::same((width / 2.0).floor().max(1.0) as u8);
     for (index, (rest, speed)) in shape.iter().zip(pace).enumerate() {
         let height = match time {
             Some(t) => {
+                // Smooth sines (no `abs`, whose kink at zero made the bars jerk).
                 let t = t as f32;
                 let phase = index as f32 * 1.7;
-                let wave = 0.55 * (t * speed + phase).sin().abs() + 0.45 * (t * speed * 0.53 + phase * 2.1).sin().abs();
-                0.22 + 0.78 * wave
+                let wave = 0.6 * (t * speed + phase).sin() + 0.4 * (t * speed * 1.63 + phase * 2.1).sin();
+                0.25 + 0.75 * (0.5 + 0.5 * wave)
             }
             None => *rest,
         };
-        let dx = (index as f32 - 2.0) * 0.2;
-        let bar = egui::Rect::from_center_size(
-            center + egui::vec2(dx * size, 0.0),
-            egui::vec2(0.12 * size, height * size),
-        );
-        p.rect_filled(bar, egui::CornerRadius::same((0.06 * size).round().max(1.0) as u8), color);
+        // Half the height in whole pixels keeps every bar centred on the same line.
+        let half = ((height * size / 2.0 * ppp).round() / ppp).max(width / 2.0);
+        let left = snap(center.x + (index as f32 - 2.0) * 0.2 * size - width / 2.0);
+        let bar = egui::Rect::from_min_max(egui::pos2(left, mid - half), egui::pos2(left + width, mid + half));
+        p.rect_filled(bar, radius, color);
     }
 }
 
@@ -1423,7 +1445,8 @@ enum Msg {
     HeartFailed(String, bool, String),
     /// Results with the query they answer, so a stale one can be dropped.
     Search(String, SearchHit),
-    Cover(String, Vec<u8>),
+    /// A cover already decoded off the UI thread, with its average colour.
+    CoverImage(String, egui::ColorImage, Option<egui::Color32>),
     /// A cover could not be fetched; its tile keeps the placeholder, no error shown.
     CoverFailed(String),
     Error(String),
@@ -1973,7 +1996,7 @@ struct App {
     forward: Vec<View>,
     /// The list the current track was started from; next and previous walk it.
     queue: Vec<Song>,
-    textures: HashMap<String, egui::TextureHandle>,
+    textures: Covers,
     /// The average colour of each loaded cover, for the glow behind a detail header.
     tints: HashMap<String, egui::Color32>,
     pending_covers: HashSet<String>,
@@ -2177,7 +2200,7 @@ impl App {
             muted: false,
             back: Vec::new(),
             forward: Vec::new(),
-            textures: HashMap::new(),
+            textures: Covers::default(),
             tints: HashMap::new(),
             pending_covers: HashSet::new(),
             failed_covers: HashSet::new(),
@@ -3259,6 +3282,15 @@ impl App {
         }
     }
 
+    fn add_cover(&mut self, ctx: &egui::Context, id: String, pixels: egui::ColorImage, tint: Option<egui::Color32>) {
+        self.pending_covers.remove(&id);
+        if let Some(tint) = tint {
+            self.tints.insert(id.clone(), tint);
+        }
+        let texture = ctx.load_texture(id.clone(), pixels, Default::default());
+        self.textures.insert(id, texture, ctx.input(|i| i.time));
+    }
+
     fn ensure_cover(&mut self, ctx: &egui::Context, cover_id: &str) {
         if cover_id.is_empty()
             || self.textures.contains_key(cover_id)
@@ -3275,7 +3307,7 @@ impl App {
             if let Ok(meta) = std::fs::metadata(&cached) {
                 if meta.len() > 0 {
                     if let Ok(bytes) = std::fs::read(&cached) {
-                        return Msg::Cover(id, bytes);
+                        return cover_msg(id, &bytes);
                     }
                 } else if meta.modified().ok().and_then(|at| at.elapsed().ok()).is_some_and(|age| age.as_secs() < 7 * 24 * 3600) {
                     return Msg::CoverFailed(id);
@@ -3300,7 +3332,7 @@ impl App {
                     if std::fs::write(&partial, &bytes).is_ok() {
                         let _ = std::fs::rename(&partial, &cached);
                     }
-                    Msg::Cover(id, bytes)
+                    cover_msg(id, &bytes)
                 }
                 Err(error) => {
                     // Only "there is none" is worth remembering, not a dropped connection.
@@ -3634,26 +3666,7 @@ impl App {
                     self.search_hit = hit;
                     self.ready.search = true;
                 }
-                Msg::Cover(id, bytes) => {
-                    self.pending_covers.remove(&id);
-                    if let Ok(image) = image::load_from_memory(&bytes) {
-                        let rgba = image.to_rgba8();
-                        let (sum, count) = rgba.pixels().step_by(7).fold(([0u64; 3], 0u64), |(mut sum, count), px| {
-                            for channel in 0..3 {
-                                sum[channel] += px.0[channel] as u64;
-                            }
-                            (sum, count + 1)
-                        });
-                        if count > 0 {
-                            let mean = |channel: usize| (sum[channel] / count) as u8;
-                            self.tints.insert(id.clone(), egui::Color32::from_rgb(mean(0), mean(1), mean(2)));
-                        }
-                        let size = [rgba.width() as usize, rgba.height() as usize];
-                        let pixels = egui::ColorImage::from_rgba_unmultiplied(size, rgba.as_raw());
-                        let texture = ctx.load_texture(id.clone(), pixels, Default::default());
-                        self.textures.insert(id, texture);
-                    }
-                }
+                Msg::CoverImage(id, pixels, tint) => self.add_cover(ctx, id, pixels, tint),
                 Msg::CoverFailed(id) => {
                     // Leave it pending so the tile is not requested again every frame,
                     // and remember it as failed so it stops pulsing.
@@ -3680,6 +3693,10 @@ impl App {
 
     /// One frame: the login card until the client is up, then the three-pane layout.
     fn draw(&mut self, ctx: &egui::Context) {
+        // Covers drawn without a texture (dropped from memory) load again, from disk.
+        for id in self.textures.begin_frame(ctx.input(|i| i.time)) {
+            self.ensure_cover(ctx, &id);
+        }
         self.draw_screen(ctx);
         self.tv_keyboard(ctx);
         let band = self.speaker_band(ctx);
@@ -4248,7 +4265,7 @@ impl App {
 
                 // The logo sits level with the toolbar next to it.
                 let (_, brand) = ui.allocate_space(egui::vec2(ui.available_width(), TOP_BAR_HEIGHT));
-                let time = self.playback.playing.then(|| ui.input(|i| i.time));
+                let time = dance_time(ui.ctx(), self.playback.playing);
                 paint_logo_dancing(ui.painter(), brand.left_center() + egui::vec2(SPACE_S, 0.0), 24.0, time);
 
                 ui.add_space(SPACE_M);
@@ -6236,7 +6253,7 @@ impl App {
             let (icon, color) = if playing { (Icon::Pause, ACCENT) } else { (Icon::Play, TEXT) };
             paint_icon(p, icon, control, ICON, color);
         } else if playing {
-            paint_dancing(p, control, ICON, ACCENT, Some(ui.input(|i| i.time)));
+            paint_dancing(p, control, ICON, ACCENT, dance_time(ui.ctx(), true));
         } else if current {
             // Paused: the same bars, standing still.
             paint_dancing(p, control, ICON, ACCENT, None);
@@ -6412,7 +6429,7 @@ impl App {
                 egui::vec2(36.0, 28.0),
             );
             p.rect_filled(badge, egui::CornerRadius::same(8), egui::Color32::from_black_alpha(170));
-            let time = self.playback.playing.then(|| card.input(|i| i.time));
+            let time = dance_time(card.ctx(), self.playback.playing);
             paint_dancing(p, badge.center(), 18.0, ACCENT, time);
         }
         if hover > 0.01 {
@@ -6649,10 +6666,107 @@ impl eframe::App for App {
                 ctx.request_repaint_after(std::time::Duration::from_secs_f64(at - now));
             }
         }
-        // The bars in the logo and the playing row dance at about 25 frames a second.
-        if self.playback.playing {
-            ctx.request_repaint_after(std::time::Duration::from_millis(40));
+        // The bars in the logo and the playing row dance at 20 frames a second,
+        // and only while the window is in front: each frame redraws the whole
+        // window (~2 ms of CPU), so 30 a second cost about 10 % while music
+        // played. 50 ms lands on every 3rd vsync at 60 Hz (every 6th at 120 Hz),
+        // so frames come evenly; 40 ms fell between vsyncs and stuttered.
+        if self.playback.playing && window_active(ctx) {
+            ctx.request_repaint_after(std::time::Duration::from_millis(50));
         }
+    }
+}
+
+/// How long a cover stays in memory after it was last drawn. After that only
+/// the copy on disk is kept; drawn again, it is read back in a few milliseconds.
+const COVER_KEEP_SECONDS: f64 = 10.0;
+/// Covers are fetched at 400 px; pictures from elsewhere (artist photos) can be
+/// far larger and are scaled down to this before they go to the GPU.
+const COVER_MAX_PIXELS: u32 = 800;
+
+/// The cover textures in memory: only the ones drawn in the last
+/// `COVER_KEEP_SECONDS`. Every cover once kept until quit came to several
+/// hundred MB after scrolling through a library.
+#[derive(Default)]
+struct Covers {
+    textures: HashMap<String, (egui::TextureHandle, std::cell::Cell<f64>)>,
+    now: std::cell::Cell<f64>,
+    /// Dropped from memory; drawn again, they are read back from disk.
+    dropped: HashSet<String>,
+    /// Dropped covers drawn this frame: requested at the next frame.
+    missed: std::cell::RefCell<HashSet<String>>,
+}
+
+impl Covers {
+    /// The texture, if it is in memory; marks it as drawn now either way.
+    fn get(&self, key: &str) -> Option<&egui::TextureHandle> {
+        match self.textures.get(key) {
+            Some((texture, used)) => {
+                used.set(self.now.get());
+                Some(texture)
+            }
+            None => {
+                if self.dropped.contains(key) {
+                    self.missed.borrow_mut().insert(key.to_owned());
+                }
+                None
+            }
+        }
+    }
+
+    fn contains_key(&self, key: &str) -> bool {
+        self.get(key).is_some()
+    }
+
+    /// A new texture, counted as drawn at `now`.
+    fn insert(&mut self, key: String, texture: egui::TextureHandle, now: f64) {
+        self.dropped.remove(&key);
+        self.textures.insert(key, (texture, std::cell::Cell::new(now)));
+    }
+
+    /// Starts a frame at `now`: drops covers not drawn lately (egui frees
+    /// their GPU memory) and returns the dropped ones drawn since.
+    fn begin_frame(&mut self, now: f64) -> Vec<String> {
+        self.now.set(now);
+        let dropped = &mut self.dropped;
+        self.textures.retain(|key, (_, used)| {
+            let keep = now - used.get() < COVER_KEEP_SECONDS;
+            if !keep {
+                dropped.insert(key.clone());
+            }
+            keep
+        });
+        self.missed.take().into_iter().collect()
+    }
+}
+
+/// A cover's pixels, scaled down if huge, and its average colour.
+fn decode_cover(bytes: &[u8]) -> Option<(egui::ColorImage, Option<egui::Color32>)> {
+    let mut image = image::load_from_memory(bytes).ok()?;
+    if image.width().max(image.height()) > COVER_MAX_PIXELS {
+        image = image.thumbnail(COVER_MAX_PIXELS, COVER_MAX_PIXELS);
+    }
+    let rgba = image.to_rgba8();
+    let (sum, count) = rgba.pixels().step_by(7).fold(([0u64; 3], 0u64), |(mut sum, count), px| {
+        for channel in 0..3 {
+            sum[channel] += px.0[channel] as u64;
+        }
+        (sum, count + 1)
+    });
+    let tint = (count > 0).then(|| {
+        let mean = |channel: usize| (sum[channel] / count) as u8;
+        egui::Color32::from_rgb(mean(0), mean(1), mean(2))
+    });
+    let size = [rgba.width() as usize, rgba.height() as usize];
+    Some((egui::ColorImage::from_rgba_unmultiplied(size, rgba.as_raw()), tint))
+}
+
+/// Decodes on the worker thread, so a page of covers coming back from disk
+/// does not hold up a frame.
+fn cover_msg(id: String, bytes: &[u8]) -> Msg {
+    match decode_cover(bytes) {
+        Some((pixels, tint)) => Msg::CoverImage(id, pixels, tint),
+        None => Msg::CoverFailed(id),
     }
 }
 

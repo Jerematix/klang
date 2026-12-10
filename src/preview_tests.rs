@@ -286,7 +286,7 @@ impl Shot {
             muted: false,
             back: Vec::new(),
             forward: Vec::new(),
-            textures: HashMap::new(),
+            textures: Covers::default(),
             tints: HashMap::new(),
             pending_covers: HashSet::new(),
             failed_covers: HashSet::new(),
@@ -318,7 +318,7 @@ impl Shot {
     /// Feed covers through the real message path so the decode + texture code runs.
     fn covers(&mut self, ids: &[&str]) {
         for (index, id) in ids.iter().enumerate() {
-            let _ = self.app.tx.send(Msg::Cover((*id).to_owned(), cover_png(index as u32 + 1)));
+            let _ = self.app.tx.send(cover_msg((*id).to_owned(), &cover_png(index as u32 + 1)));
         }
     }
 
@@ -542,7 +542,7 @@ impl Shot {
         app.search_hit = SearchHit::default();
         app.now_playing = None;
         app.queue.clear();
-        app.textures.clear();
+        app.textures = Covers::default();
         app.tints.clear();
         app.pending_covers.clear();
         app.failed_covers.clear();
@@ -580,7 +580,7 @@ impl Shot {
         for (index, artist) in artists.iter().enumerate() {
             let key = artist_image_key(artist);
             if index < with {
-                let _ = self.app.tx.send(Msg::Cover(key, photo_png(index as u32 + 3)));
+                let _ = self.app.tx.send(cover_msg(key, &photo_png(index as u32 + 3)));
             } else {
                 self.app.pending_covers.insert(key.clone());
                 self.app.failed_covers.insert(key);
@@ -870,7 +870,7 @@ fn preview_search_and_status() {
         ],
     });
     for (index, url) in ["https://pictures.example/mc", "https://covers.example/Sadnecessary", "https://covers.example/Blossom", "https://covers.example/Mind The Moon", "https://covers.example/Trip Tape II"].iter().enumerate() {
-        let _ = shot.app.tx.send(Msg::Cover(format!("url:{url}"), if index == 0 { photo_png(5) } else { cover_png(index as u32 + 2) }));
+        let _ = shot.app.tx.send(cover_msg(format!("url:{url}"), &if index == 0 { photo_png(5) } else { cover_png(index as u32 + 2) }));
     }
     let wish = |state: &str, kind: &str| api::Request { state: state.into(), kind: kind.into(), ..Default::default() };
     shot.app.wishes.insert(api::wish_key("Milky Chance", "Cocoon"), wish("loading", "track"));
@@ -1105,8 +1105,8 @@ fn preview_english() {
         cover: "https://covers.example/x".into(),
         ..Default::default()
     };
-    let _ = shot.app.tx.send(Msg::Cover("url:https://covers.example/x".into(), cover_png(4)));
-    let _ = shot.app.tx.send(Msg::Cover("url:https://pictures.example/mc".into(), photo_png(5)));
+    let _ = shot.app.tx.send(cover_msg("url:https://covers.example/x".into(), &cover_png(4)));
+    let _ = shot.app.tx.send(cover_msg("url:https://pictures.example/mc".into(), &photo_png(5)));
     shot.app.catalogue = Some(api::CatalogueHit {
         artists: vec![api::CatalogueArtist { id: 1, name: "Milky Chance".into(), picture: "https://pictures.example/mc".into(), fans: 812_000 }],
         tracks: vec![track("Stolen Dance", "Sadnecessary"), track("Cocoon", "Blossom")],

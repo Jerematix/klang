@@ -584,7 +584,7 @@ impl App {
             .show(ctx, |ui| {
                 ui.spacing_mut().item_spacing = egui::vec2(SPACE_S, SPACE_XS);
                 let (_, brand) = ui.allocate_space(egui::vec2(ui.available_width(), TOP_BAR_HEIGHT));
-                let time = self.playback.playing.then(|| ui.input(|i| i.time));
+                let time = super::dance_time(ui.ctx(), self.playback.playing);
                 paint_logo_dancing(ui.painter(), brand.left_center() + egui::vec2(SPACE_S, 0.0), 26.0, time);
                 ui.add_space(SPACE_M);
                 let entries = [
