@@ -22,6 +22,7 @@
   <key>UIStatusBarStyle</key><string>UIStatusBarStyleLightContent</string>
   <key>UIBackgroundModes</key><array><string>audio</string></array>
   <key>UISupportedInterfaceOrientations</key><array><string>UIInterfaceOrientationPortrait</string></array>
+  <key>ITSAppUsesNonExemptEncryption</key><false/>
   <key>UIRequiredDeviceCapabilities</key><array><string>arm64</string></array>
 </dict>
 </plist>

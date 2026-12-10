@@ -16,8 +16,8 @@ cat > "$APP/Contents/Info.plist" <<PLIST
   <key>CFBundleName</key><string>klang</string>
   <key>CFBundleDisplayName</key><string>klang</string>
   <key>CFBundleIdentifier</key><string>cloud.laudinger.klang</string>
-  <key>CFBundleVersion</key><string>0.1.0</string>
-  <key>CFBundleShortVersionString</key><string>0.1.0</string>
+  <key>CFBundleVersion</key><string>0.3.0</string>
+  <key>CFBundleShortVersionString</key><string>0.3.0</string>
   <key>CFBundleExecutable</key><string>klang</string>
   <key>CFBundleIconFile</key><string>klang</string>
   <key>CFBundlePackageType</key><string>APPL</string>
