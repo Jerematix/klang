@@ -41,7 +41,7 @@ cat > "$APP/Info.plist" <<PLIST
   <key>CFBundleVersion</key><string>1</string>
   <key>CFBundleShortVersionString</key><string>0.3.0</string>
   <key>MinimumOSVersion</key><string>16.0</string>
-  <key>UIDeviceFamily</key><array><integer>1</integer><integer>2</integer></array>
+  <key>UIDeviceFamily</key><array><integer>1</integer></array>
   <key>UIRequiredDeviceCapabilities</key><array><string>arm64</string></array>
   <key>UILaunchScreen</key><dict><key>UIColorName</key><string></string></dict>
   <key>UIApplicationSceneManifest</key><dict>
