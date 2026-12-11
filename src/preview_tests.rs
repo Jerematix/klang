@@ -1306,3 +1306,110 @@ fn bench_phone() {
         shot.bench(name, 200);
     }
 }
+
+/// The App Store's 6.9" screenshots (1320x2868) in both languages, with
+/// invented artists only, as klang looks on a plain Navidrome:
+/// `cargo test --release store_screenshots -- --ignored` -> target/preview/store-*.png
+#[test]
+#[ignore]
+fn store_screenshots() {
+    const STORE: egui::Vec2 = egui::vec2(440.0, 956.0);
+    let albums: Vec<Album> = [
+        ("st-1", "Night Ferry", "Paper Harbour", 2024),
+        ("st-2", "Glass Orchard", "Mira Solen", 2022),
+        ("st-3", "Low Tide Radio", "The Quiet Lanes", 2019),
+        ("st-4", "Copper Sky", "Juno Vale", 2023),
+        ("st-5", "Northbound", "Paper Harbour", 2021),
+        ("st-6", "Small Hours", "Otto Lind", 2020),
+        ("st-7", "Field Notes", "Elm & Ember", 2018),
+        ("st-8", "Parallel Rooms", "Mira Solen", 2025),
+    ]
+    .into_iter()
+    .map(|(id, name, artist, year)| album(id, name, artist, year))
+    .collect();
+    let songs: Vec<Song> = [
+        ("Harbour Lights", 224),
+        ("Slow Departure", 251),
+        ("Night Ferry", 287),
+        ("Salt on the Window", 198),
+        ("Second Deck", 232),
+        ("Lanterns", 265),
+        ("Radio Silence", 209),
+        ("Morning Pier", 318),
+    ]
+    .into_iter()
+    .enumerate()
+    .map(|(index, (title, duration))| {
+        let mut one = song(&format!("ss-{index}"), title, "Paper Harbour", "Night Ferry", index as u64 + 1, duration);
+        one.cover_art = "cover-st-1".into();
+        one.album_id = "st-1".into();
+        one.artist_id = "sa-1".into();
+        one
+    })
+    .collect();
+    let band = Artist { id: "sa-1".into(), name: "Paper Harbour".into(), album_count: 2 };
+
+    let mut shot = Shot::new(STORE);
+    for (lang, tag) in [(crate::i18n::Lang::En, "en"), (crate::i18n::Lang::De, "de")] {
+        crate::i18n::TEST_LANG.with(|cell| cell.set(Some(lang)));
+        for name in ["1-albums", "2-player", "3-lyrics", "4-artist", "5-album"] {
+            shot.scene(STORE);
+            shot.ctx.set_pixels_per_point(3.0);
+            shot.app.extensions = Extensions::default();
+            shot.covers(&ids(&album_ids(&albums)));
+            shot.app.now_playing = Some(songs[2].clone());
+            shot.app.queue = songs.clone();
+            shot.app.hearts = ["ss-2".to_string(), "ss-5".to_string()].into();
+            shot.playing = Some(true);
+            match name {
+                "1-albums" => {
+                    shot.app.albums = albums.clone();
+                    shot.app.recent = [0usize, 3, 1, 5]
+                        .map(|i| api::Recent {
+                            kind: "album".into(),
+                            id: albums[i].id.clone(),
+                            name: albums[i].name.clone(),
+                            cover: albums[i].cover_art.clone(),
+                        })
+                        .to_vec();
+                }
+                "2-player" => {
+                    shot.app.view = View::NowPlaying;
+                    shot.app.back = vec![View::Albums];
+                }
+                "3-lyrics" => {
+                    shot.app.view = View::Lyrics;
+                    shot.app.back = vec![View::NowPlaying];
+                    let lines = [
+                        "The last boat leaves at ten",
+                        "with all its windows lit",
+                        "we count the harbour lights",
+                        "and lose a few of it",
+                        "Oh, night ferry",
+                        "carry us slow",
+                        "there is no hurry",
+                        "where we go",
+                    ];
+                    let synced = lines.iter().enumerate().map(|(i, line)| (i as u64 * 20_000, line.to_string())).collect();
+                    shot.app.lyrics =
+                        Some(("ss-2".into(), Some(Lyrics { synced, plain: Vec::new(), source: "Navidrome".into() })));
+                }
+                "4-artist" => {
+                    shot.app.artists = vec![band.clone()];
+                    shot.app.view = View::ArtistAlbums { id: band.id.clone(), name: band.name.clone() };
+                    shot.app.back = vec![View::Artists];
+                    shot.photos(&[band.clone()], 1);
+                    shot.app.artist_albums = vec![albums[0].clone(), albums[4].clone()];
+                    shot.app.artist_top = songs.iter().take(5).cloned().collect();
+                }
+                _ => {
+                    shot.app.view = View::Album { id: "st-1".into() };
+                    shot.app.back = vec![View::Albums];
+                    shot.app.album = Some(albums[0].clone());
+                    shot.app.songs = songs.clone();
+                }
+            }
+            shot.shot(&format!("store-{tag}-{name}"), None);
+        }
+    }
+}

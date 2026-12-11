@@ -1,2 +1,5 @@
 /target
 ios/klang.xcodeproj/
+
+# Raw store screenshots, rendered by src/preview_tests.rs; docs/store/framed has the finished ones
+/docs/store/screenshots/

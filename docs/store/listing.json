@@ -1,0 +1,20 @@
+{
+  "en-US": {
+    "subtitle": "Player for your music server",
+    "promotionalText": "Your own music, from your own server: fast, native and without an account. With lyrics, offline songs and lock screen controls.",
+    "keywords": "music,player,streaming,selfhosted,navidrome,opensubsonic,offline,lyrics,server,library,flac",
+    "description": "klang is a small, fast music player for your own server. It works with Navidrome and other servers that speak the Subsonic or OpenSubsonic API.\n\nYOUR LIBRARY\n• Albums, artists and playlists, with search as you type\n• Artist pages that lead with the best-known songs\n• Hearts and play counts are stored on your server\n\nLISTENING\n• Queue with play next, reorder and shuffle\n• Lyrics that follow the music when timed lyrics are available\n• Lock screen and Control Center controls, playback in the background\n• Save albums, playlists or songs on your iPhone and play them offline\n\nSELF-HOSTED SETUPS\n• Works behind an authenticating reverse proxy: add your own headers or HTTP Basic auth\n\nPRIVATE\n• No klang account, no analytics, no tracking\n• Artist, album and song names are sent to Deezer, the iTunes Search API and LRCLIB to find pictures, music information and lyrics. Your server address and login are never sent to them\n\nklang needs a Navidrome or Subsonic-compatible server. It does not include any music.\n\nklang is open source. It speaks English and German."
+  },
+  "de-DE": {
+    "subtitle": "Player für deinen Musikserver",
+    "promotionalText": "Deine Musik von deinem eigenen Server: schnell, nativ und ohne Konto. Mit Songtexten, Offline-Songs und Steuerung im Sperrbildschirm.",
+    "keywords": "musik,player,streaming,selfhosted,navidrome,opensubsonic,offline,songtexte,server,mediathek,flac",
+    "description": "klang ist ein kleiner, schneller Musikplayer für deinen eigenen Server. Er funktioniert mit Navidrome und anderen Servern, die die Subsonic- oder OpenSubsonic-API sprechen.\n\nDEINE MEDIATHEK\n• Alben, Künstler und Playlists, mit Suche beim Tippen\n• Künstlerseiten, die mit den bekanntesten Songs beginnen\n• Herzen und Wiedergabezahlen liegen auf deinem Server\n\nHÖREN\n• Warteschlange: als Nächstes spielen, umsortieren, zufällig abspielen\n• Songtexte, die mitlaufen, wenn es Texte mit Zeitangaben gibt\n• Steuerung über Sperrbildschirm und Kontrollzentrum, Wiedergabe im Hintergrund\n• Alben, Playlists oder Songs auf dem iPhone speichern und offline hören\n\nFÜR SELBST GEHOSTETE SERVER\n• Läuft auch hinter einem Reverse-Proxy mit Anmeldung: eigene Header oder HTTP Basic Auth\n\nPRIVAT\n• Kein klang-Konto, keine Analyse, kein Tracking\n• Künstler-, Album- und Songnamen gehen an Deezer, die iTunes Search API und LRCLIB, um Bilder, Musikinfos und Songtexte zu finden. Deine Serveradresse und dein Login gehen nie dorthin\n\nklang braucht einen Navidrome- oder Subsonic-kompatiblen Server. Musik ist nicht enthalten.\n\nklang ist Open Source und spricht Deutsch und Englisch."
+  },
+  "common": {
+    "category": "MUSIC",
+    "supportUrl": "https://github.com/Jerematix/klang/issues",
+    "marketingUrl": "https://github.com/Jerematix/klang",
+    "privacyPolicyUrl": "https://github.com/Jerematix/klang#privacy"
+  }
+}
